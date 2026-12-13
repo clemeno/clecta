@@ -47,7 +47,7 @@ rodio = { version = "0.23.0", features = ["symphonia-mkv"] }
 # `clecta-data/settings.json` (PLAN §11). `derive` on one small struct, and JSON because a
 # settings file someone can open in a text editor is a feature, not an accident.
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 # The same symphonia rodio decodes with, named directly only so `src/opus.rs` can implement
 # its `Decoder` trait and build the registry rodio is handed. No features of its own: the
 # exact version rodio resolves, so the tree still holds one symphonia.

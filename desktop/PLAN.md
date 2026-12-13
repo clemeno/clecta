@@ -107,13 +107,14 @@ before a v0.1 tag is the manual smoke test (§12), end to end, on Windows. §15 
 | `rfd` | 0.18.0 | Native folder-open dialog | `NSOpenPanel` / Win32. Same crate as cmote |
 | `notify` | 9.0.0-rc.8 | Watching the shown folder (§9) | FSEvents / `ReadDirectoryChangesW` — the OS pushes, nothing polls. CC0-1.0, already on the allow-list, and no `cc` on either target. Added after v1, on the strength of the pane being cheap to redraw. A release candidate, which the user accepted: 9's Windows watcher no longer polls while idle, and delivers read errors it used to drop; it brings `xxhash-rust`, BSL-1.0, already on the list for `clipboard-win` |
 | `redb` | 4.6.0 | The file cache (§11a) | An embedded ACID key/value store in pure Rust, one dependency of its own (`libc` — declarations, not a compilation). MIT OR Apache-2.0, both already on the allow-list, and no `cc` on either target. **SQLite is what this is instead of**: `libsqlite3-sys` compiles C, which is the one thing `deny.toml` bans |
-| `serde` / `serde_json` | 1.0.229 / 1.0.154 | `clecta-data/settings.json` (§11) | `derive` on one small struct. A corrupt file is logged and treated as absent |
+| `serde` / `serde_json` | 1.0.229 / 1.0.157 | `clecta-data/settings.json` (§11) | `derive` on one small struct. A corrupt file is logged and treated as absent |
 | `anyhow` | 1.0.104 | App-level error handling | Context-rich errors, `?` everywhere |
 
 Every version above is the **latest stable as of 2026-11-11**, checked against the
-crates.io index rather than remembered. The one that is not is transitive and pinned by
-rodio: it depends on `symphonia ^0.5.5`, so the 0.6 line cannot be taken without rodio
-taking it first. Nothing to do — a `[patch]` override to force it would be a compatibility
+crates.io index rather than remembered. Two are not. `serde_json` was bumped to 1.0.157 on
+2026-12-14 because 1.0.154 carries advisories that fail the `cargo audit` gate; the other
+is transitive and pinned by rodio, which depends on `symphonia ^0.5.5`, so the 0.6 line
+cannot be taken without rodio taking it first. Nothing to do — a `[patch]` override to force it would be a compatibility
 break bought for no feature we need. `notify` 9 exists only as a release candidate, and a
 prerelease is not a version this manifest pins.
 
