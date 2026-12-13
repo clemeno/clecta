@@ -207,6 +207,9 @@ pub enum Message {
 	/// **Open folder** on the tree's menu — the path comes from the overlay, as the editor's
 	/// value does, so only the open menu can send it.
 	OpenInFileManager,
+	/// **Reveal in Explorer** or **Reveal in Finder** on the row menu — the file's path comes
+	/// from the open overlay, so only that menu can send it.
+	RevealInFileManager,
 	/// Where a right press happened, from `ui::pointer` — published *before* whichever of the
 	/// three above it belongs to, so the menu knows where to open (PLAN §14d).
 	PointerPressed(Point),
@@ -998,6 +1001,12 @@ impl Clecta {
 			Message::OpenInFileManager => {
 				if let Some(Overlay::FolderMenu(menu)) = self.overlay.take() {
 					open_in_file_manager(&menu.path);
+				}
+			}
+
+			Message::RevealInFileManager => {
+				if let Some(Overlay::Menu(menu)) = self.overlay.take() {
+					reveal_in_file_manager(&menu.path);
 				}
 			}
 
@@ -2731,6 +2740,28 @@ fn open_in_file_manager(path: &Path) {
 	#[cfg(target_os = "macos")]
 	let program = "open";
 	let _ = std::process::Command::new(program).arg(path).spawn();
+}
+
+/// Reveal `path` in the OS file manager with the file itself selected: Explorer's `/select,`,
+/// Finder's `-R`.
+///
+/// The flag is its own argument so that a path holding spaces stays a single quoted argument
+/// after it — the form `/select,` accepts for spaced paths, checked on Windows.
+///
+/// Fire and forget, as [`open_in_file_manager`] is.
+fn reveal_in_file_manager(path: &Path) {
+	#[cfg(target_os = "windows")]
+	let program = "explorer";
+	#[cfg(target_os = "macos")]
+	let program = "open";
+	#[cfg(target_os = "windows")]
+	let flag = "/select,";
+	#[cfg(target_os = "macos")]
+	let flag = "-R";
+	let _ = std::process::Command::new(program)
+		.arg(flag)
+		.arg(path)
+		.spawn();
 }
 
 /// Run one blocking job on a thread of its own, and hand the executor a `oneshot` to wait

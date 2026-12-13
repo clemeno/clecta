@@ -23,8 +23,16 @@ const PANEL_WIDTH: f32 = 260.0;
 /// is until it has been laid out, and the placement has to be decided before that. Only the
 /// flip decision below reads these, so a few pixels out moves a panel a few pixels, and the
 /// panel itself is still laid out at whatever size it really needs.
-const MENU_HEIGHT: f32 = 92.0;
+const MENU_HEIGHT: f32 = 128.0;
+const FOLDER_MENU_HEIGHT: f32 = 74.0;
 const EDITOR_HEIGHT: f32 = 148.0;
+
+/// What the reveal entry is called, by the file manager of the machine it runs on, because the
+/// label is what the user will look for.
+#[cfg(target_os = "windows")]
+const REVEAL_LABEL: &str = "Reveal in Explorer";
+#[cfg(target_os = "macos")]
+const REVEAL_LABEL: &str = "Reveal in Finder";
 
 /// One of the panels, and how the window behind it is treated while it is up.
 ///
@@ -117,9 +125,9 @@ fn placed_at(at: Point, panel: (f32, f32), window: (f32, f32)) -> (f32, f32) {
 	)
 }
 
-/// What can be done to one row. One entry today, and it is why this is a menu rather than a
-/// second click target: the next thing that belongs to a row — a cue point, a rename — goes here
-/// rather than on the row.
+/// What can be done to one row: its tempo corrected, and the file itself revealed in the OS file
+/// manager. It is why this is a menu rather than a second click target: the next thing that
+/// belongs to a row — a cue point, a rename — goes here rather than on the row.
 ///
 /// The entry is dead when the row has no tempo to work from, because `/2` and `×2` need a number
 /// to start from and there is nothing here to type one with. A file nothing has scanned is a file
@@ -132,6 +140,7 @@ pub fn menu<'a>(name: &'a str, tempo: Option<f32>) -> Panel<'a> {
 				"Correct tempo…",
 				tempo.map(|_| Message::TempoCorrectionOpened)
 			),
+			entry(REVEAL_LABEL, Some(Message::RevealInFileManager)),
 			text(match tempo {
 				Some(_) => "",
 				None => "nothing has scanned this file yet",
@@ -154,9 +163,9 @@ pub fn folder_menu<'a>(name: &'a str) -> Panel<'a> {
 			text(name).size(12).width(Fill),
 			entry("Open folder", Some(Message::OpenInFileManager)),
 		]),
-		// The row menu's height, near enough: the flip decision below reads it, and over-
-		// measuring only ever flips a little early, never late.
-		height: MENU_HEIGHT,
+		// Its own two-line pin, not the row menu's four: the flip decision reads the height,
+		// and a pin too short is the wrong way to be wrong — the menu would run off the bottom.
+		height: FOLDER_MENU_HEIGHT,
 		dim: false,
 	}
 }
@@ -282,8 +291,8 @@ mod tests {
 
 	#[test]
 	fn a_panel_opens_below_and_right_of_the_pointer_until_that_would_not_fit() {
-		// Arrange: a panel of 260 × 92 — the menu's own size — in an ordinary window.
-		const PANEL: (f32, f32) = (260.0, 92.0);
+		// Arrange: a panel of 260 × 128 — the menu's own size — in an ordinary window.
+		const PANEL: (f32, f32) = (260.0, 128.0);
 		const WINDOW: (f32, f32) = (1000.0, 700.0);
 
 		// Act / Assert: the ordinary case is the pointer itself, so the panel hangs off the
@@ -297,7 +306,7 @@ mod tests {
 		// along the edge, and near the bottom likewise — a menu slid up the edge would cover
 		// the row that was clicked, which is the one row it must not hide.
 		let corner = placed_at(Point::new(900.0, 650.0), PANEL, WINDOW);
-		assert_eq!(corner, (640.0, 558.0), "flipped both ways");
+		assert_eq!(corner, (640.0, 522.0), "flipped both ways");
 
 		// Exactly fitting is fitting: 740 + 260 == 1000 stays put rather than flipping.
 		assert_eq!(placed_at(Point::new(740.0, 100.0), PANEL, WINDOW).0, 740.0);

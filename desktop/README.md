@@ -231,11 +231,13 @@ cargo build --release --target x86_64-apple-darwin
   readout says the same thing in words: the key on the end of it is transposed by the rate when
   the lock is off — a fifth up at 150% — and left alone when it is on (PLAN §7c).
 - **Correcting a tempo by hand.** Right-click a row — in the files pane or in a queue — for a menu
-  **at the pointer**, with **Correct tempo…**, and a panel with `/2`, the number, and `×2`. The
-  menu opens down and to the right of the click and flips to the other side near an edge, the way
-  menus do; the position comes from one small custom widget wrapped round the window that only
-  speaks when a right button goes down, so nothing is watching the mouse the rest of the time.
-  That is the whole editor,
+  **at the pointer**, with **Correct tempo…**, **Reveal in Explorer** (or **Reveal in Finder**, on
+  macOS), and a panel with `/2`, the number, and `×2`. The menu opens down and to the right of the
+  click and flips to the other side near an edge, the way menus do; the position comes from one
+  small custom widget wrapped round the window that only speaks when a right button goes down, so
+  nothing is watching the mouse the rest of the time. Reveal is the menu's one exit to the outside:
+  the file's folder opens in the OS file manager with the file already selected. That is the whole
+  editor,
   because an octave is the only error a detector makes that you can see at a glance, and the two
   buttons are exactly reversible. Nothing is written until **Apply**; Cancel, Escape and a click
   outside are the same thing. A correction lives in `settings.json`, not the cache, because
@@ -249,9 +251,6 @@ cargo build --release --target x86_64-apple-darwin
   in clecta's own code. The upgrade path is upstream, and PLAN §10 spells it out.
 - **No video picture** — the audio track of an `.mp4` / `.mkv` / `.webm` plays, Opus included
   (PLAN Q71), and that is v1 (PLAN §14). No cue points or loops.
-- **The row menu is centred, not at the pointer.** iced's press messages carry no position, and
-  the only route to one is a subscription that fires on every mouse move — which would rebuild
-  every row of the files pane each time (PLAN §14d, §6).
 
 ## Checks
 
@@ -528,7 +527,9 @@ marked *confirmed* was confirmed by eye, and the defect was audible only.
 - **Correcting one.** *Not checked yet.* The rule is tested and the panel is not: that a
   right-click opens the menu from both panes and never from a `.txt`, that opening and dismissing it
   leaves the files list and every queue scrolled where they were, that **Correct tempo…** is dead
-  on a row nothing has scanned, that `/2` then `×2` puts the number back exactly, that Cancel,
+  on a row nothing has scanned, that **Reveal in Explorer** / **Reveal in Finder** opens the
+  file's folder with the file selected from both panes, that `/2` then `×2` puts the number back
+  exactly, that Cancel,
   Escape and a click outside all leave the row as it was, that **Apply** changes the number in the
   files pane *and* in every queue holding that file at once, that it survives a relaunch and a
   **Clear cache**, and that **Clear tempo corrections** asks first and puts every detected number back
