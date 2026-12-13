@@ -1,5 +1,5 @@
-//! The row menu and the tempo editor (PLAN §14d): the app's first two panels drawn *over* the
-//! window rather than in it.
+//! The row menu, the tempo editor and the tree's menu (PLAN §14d): the app's panels drawn
+//! *over* the window rather than in it.
 //!
 //! Every other dialog in clecta is a native one (`rfd`) — a folder picker, a warning with two
 //! buttons — because that is what the OS draws better than we can. This one cannot be: it holds
@@ -7,13 +7,13 @@
 //! else. So it is built out of the same widgets as the rest of the app and laid over the top
 //! with `stack`.
 
-use iced::widget::{Space, button, column, container, mouse_area, row, stack, text};
+use iced::widget::{Button, Space, button, column, container, mouse_area, row, stack, text};
 use iced::{Center, Color, Element, Fill, Point, Theme};
 
 use crate::app::Message;
 use crate::ui;
 
-/// How wide the two panels are. Fixed rather than shrink-to-fit: the number in the editor
+/// How wide the panels are. Fixed rather than shrink-to-fit: the number in the editor
 /// changes width as it is halved and doubled, and a panel that resized under the pointer would
 /// move the buttons out from under it.
 const PANEL_WIDTH: f32 = 260.0;
@@ -26,7 +26,7 @@ const PANEL_WIDTH: f32 = 260.0;
 const MENU_HEIGHT: f32 = 92.0;
 const EDITOR_HEIGHT: f32 = 148.0;
 
-/// One of the two panels, and how the window behind it is treated while it is up.
+/// One of the panels, and how the window behind it is treated while it is up.
 ///
 /// A struct rather than two loose arguments so the caller cannot get the pairing wrong: the
 /// height belongs to the panel that was built, and `over` is the only thing that reads it.
@@ -125,14 +125,6 @@ fn placed_at(at: Point, panel: (f32, f32), window: (f32, f32)) -> (f32, f32) {
 /// to start from and there is nothing here to type one with. A file nothing has scanned is a file
 /// to prepare first, and the menu says so rather than opening an editor with nothing in it.
 pub fn menu<'a>(name: &'a str, tempo: Option<f32>) -> Panel<'a> {
-	let entry = |label: &'a str, message: Option<Message>| {
-		button(text(label).size(12))
-			.width(Fill)
-			.padding([4, 8])
-			.style(button::text)
-			.on_press_maybe(message)
-	};
-
 	Panel {
 		body: panel(column![
 			text(name).size(12).width(Fill),
@@ -149,6 +141,33 @@ pub fn menu<'a>(name: &'a str, tempo: Option<f32>) -> Panel<'a> {
 		height: MENU_HEIGHT,
 		dim: false,
 	}
+}
+
+/// The tree's menu: a folder, and the one thing neither click on its row can do — open the
+/// folder itself in the OS file manager.
+///
+/// One entry, and not expected to grow: the tree lists folders and nothing else, so the files
+/// pane is already where what is inside lives.
+pub fn folder_menu<'a>(name: &'a str) -> Panel<'a> {
+	Panel {
+		body: panel(column![
+			text(name).size(12).width(Fill),
+			entry("Open folder", Some(Message::OpenInFileManager)),
+		]),
+		// The row menu's height, near enough: the flip decision below reads it, and over-
+		// measuring only ever flips a little early, never late.
+		height: MENU_HEIGHT,
+		dim: false,
+	}
+}
+
+/// One clickable line of a menu: full width, and dead when `message` is `None`.
+fn entry<'a>(label: &'a str, message: Option<Message>) -> Button<'a, Message> {
+	button(text(label).size(12))
+		.width(Fill)
+		.padding([4, 8])
+		.style(button::text)
+		.on_press_maybe(message)
 }
 
 /// The editor: what the tempo is now, the two buttons that are the whole of the editing, and a

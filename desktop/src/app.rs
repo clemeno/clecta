@@ -201,8 +201,14 @@ pub enum Message {
 	/// both open the same menu (PLAN §14d).
 	RowMenuOpened(PathBuf),
 	QueueMenuOpened(QueueId, usize),
+	/// A folder in the tree was right-clicked: its menu, whose one entry opens the folder in
+	/// the OS file manager (PLAN §9).
+	FolderMenuOpened(PathBuf),
+	/// **Open folder** on the tree's menu — the path comes from the overlay, as the editor's
+	/// value does, so only the open menu can send it.
+	OpenInFileManager,
 	/// Where a right press happened, from `ui::pointer` — published *before* whichever of the
-	/// two above it belongs to, so the menu knows where to open (PLAN §14d).
+	/// three above it belongs to, so the menu knows where to open (PLAN §14d).
 	PointerPressed(Point),
 	/// The menu or the editor was dismissed — its own button, a click outside it, or Escape.
 	MenuDismissed,
@@ -518,13 +524,26 @@ struct TempoCorrection {
 	at: Option<Point>,
 }
 
-/// What is drawn over the window, if anything (PLAN §14d): the row menu, or the tempo editor it
-/// opens. One value because they are one panel in two states — never both at once, and one
-/// Escape closes whichever is there.
+/// A folder in the tree that was right-clicked, and everything its menu needs.
+///
+/// The name is copied at open rather than looked up when drawn, for the reason `RowMenu`'s is:
+/// a folder renamed under an open menu keeps the name the user clicked on.
+#[derive(Debug, Clone)]
+struct FolderMenu {
+	path: PathBuf,
+	name: String,
+	/// Where the press that opened it was (PLAN §14d), copied at open like the two above.
+	at: Option<Point>,
+}
+
+/// What is drawn over the window, if anything (PLAN §14d): the row menu, the tempo editor it
+/// opens, or the tree's menu. One value because only one panel is over the window at a time —
+/// never two at once, and one Escape closes whichever is there.
 #[derive(Debug, Clone)]
 enum Overlay {
 	Menu(RowMenu),
 	Editor(TempoCorrection),
+	FolderMenu(FolderMenu),
 }
 
 impl RowMenu {
@@ -962,6 +981,23 @@ impl Clecta {
 						self.pointer,
 					);
 					self.overlay = Some(Overlay::Menu(menu));
+				}
+			}
+
+			Message::FolderMenuOpened(path) => {
+				let name = fsio::name_of(&path);
+				self.overlay = Some(Overlay::FolderMenu(FolderMenu {
+					path,
+					name,
+					at: self.pointer,
+				}));
+			}
+
+			// The path lives in the overlay, as the editor's value does: the open menu is the
+			// only thing that can send this, and taking the overlay is what closes it.
+			Message::OpenInFileManager => {
+				if let Some(Overlay::FolderMenu(menu)) = self.overlay.take() {
+					open_in_file_manager(&menu.path);
 				}
 			}
 
@@ -2274,6 +2310,7 @@ impl Clecta {
 				ui::tempo::editor(&correction.name, correction.value, correction.detected),
 				correction.at,
 			),
+			Overlay::FolderMenu(menu) => (ui::tempo::folder_menu(&menu.name), menu.at),
 		});
 		ui::tempo::over(window, panel, self.window)
 	}
@@ -2681,6 +2718,19 @@ fn warning(title: &str, description: impl Into<String>) -> rfd::AsyncMessageDial
 /// Whether a warning was answered **OK**.
 fn confirmed(answer: rfd::MessageDialogResult) -> bool {
 	answer == rfd::MessageDialogResult::Ok
+}
+
+/// Open `path` in the OS file manager — Explorer on Windows, Finder on macOS, the two
+/// targets PLAN §1 locks.
+///
+/// Fire and forget: the manager is another process, and its exit code says nothing about
+/// whether its window appeared — Explorer exits nonzero even when it opened the folder.
+fn open_in_file_manager(path: &Path) {
+	#[cfg(target_os = "windows")]
+	let program = "explorer";
+	#[cfg(target_os = "macos")]
+	let program = "open";
+	let _ = std::process::Command::new(program).arg(path).spawn();
 }
 
 /// Run one blocking job on a thread of its own, and hand the executor a `oneshot` to wait

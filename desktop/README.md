@@ -120,7 +120,9 @@ cargo build --release --target x86_64-apple-darwin
   ends can be reached by shoving the knob into the wall, but `0.5` exactly is a value a
   mouse lands on by luck (PLAN §8).
 - **The files pane and the folder tree.** Each in its own pane with a draggable
-  splitter. Click a folder name in the tree to show it, the arrow to open it. Click a
+  splitter. Click a folder name in the tree to show it, the arrow to open it. **Right-click a
+  folder** and **Open folder** opens the folder itself in Explorer (Windows) or Finder
+  (macOS) — the one thing neither of the two clicks on a row can do. Click a
   file row to select it, **double-click** a media row to load it into whichever player is
   idle, or use **→ Player 1 / → Player 2**. **◧ hide tree** in the status bar folds the
   tree away and brings it back at the width it had (PLAN §6, §9).
@@ -340,8 +342,8 @@ cargo build --release
 | `settings.rs` | a round trip, every broken file reading as defaults, a missing field keeping its default (including the newest: a file written before tempos could be corrected has corrected none, and one written before the rate slider plays at the track's own speed rather than the `0.0` a bare default would give, which would open both players silent), an out-of-range value falling back alone — including a rate outside the slider's own travel and a `NaN` one, while its two ends, 0% and 200%, are values the slider really has — a folder or a queued track that no longer exists being forgotten, and a corrected tempo surviving only if it could be drawn — a deleted file, a non-media file, a `0`, a negative and a `NaN` all dropped, the good one beside them kept; and the three queues zipping out of the file's two orderings — paths per player, switches per drawn queue — and back in, each keeping its own paths and its own switches |
 | `ui/mod.rs` | which rows a pane builds: a short list built whole, the window moving by whole rows as it scrolls, the end of a long list still filling the pane, a negative or `NaN` offset still naming real rows, and the same offset naming a different row at the queues' 22-pixel pitch than at the files pane's 24 — plus the spinner showing all four of its frames in order over one turn, and no phase indexing past the last of them — plus eliding, sizes, the calendar (including a leap day), the clock, and the six states of a row's times — blank, `--:--`, a plain length, `2:58 / 3:15`, and the one order that would print a separator with nothing after it — plus a tempo's three: blank, `--`, and always two decimals, including a round 128, a 127.999 that rounds up to it, and a hundredth landing on the boundary; plus a key's same three: blank, `--`, and the tonic's name; and how a hand correction reaches a row: it replaces whatever the detector said, including the `--` of a file found to beat at nothing, it shows even on a file nothing has scanned, and a file nobody corrected comes back exactly as it went in |
 
-Twenty-four things the suite cannot reach, all of which need a window a person can look at — or,
-twice, listen to. **Five of the twenty-four pass on macOS, by hand**; the last nineteen are new and
+Twenty-five things the suite cannot reach, all of which need a window a person can look at — or,
+twice, listen to. **Five of the twenty-five pass on macOS, by hand**; the last twenty are new and
 unchecked. The last rounds are why the list exists: four of the app's defects so far were
 found here and none of them by a passing test. The fourth is the sharpest — an item already
 marked *confirmed* was confirmed by eye, and the defect was audible only.
@@ -531,6 +533,10 @@ marked *confirmed* was confirmed by eye, and the defect was audible only.
   files pane *and* in every queue holding that file at once, that it survives a relaunch and a
   **Clear cache**, and that **Clear tempo corrections** asks first and puts every detected number back
   (PLAN §14d).
+- **The tree's menu.** *Not checked yet.* That a right click on a folder opens the menu at the
+  pointer, that **Open folder** really opens Explorer / Finder at that folder, and that the menu
+  closes on the entry, on a click outside it and on Escape — and what a folder deleted since the
+  listing does, since the file manager, not clecta, answers that (PLAN §9, §14d).
 
 - **Narrowing a selection.** *Not checked yet.* The rule (`Click::defers`) is tested and the
   timing is not: that clicking one row of five narrows to it a beat later, that dragging the

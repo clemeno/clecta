@@ -3,6 +3,8 @@
 //! Two hit areas per row on purpose. The arrow opens and closes the folder; the name
 //! *shows* it in the files pane. Collapsing those into one click would mean a user
 //! cannot look inside a folder without also unfolding its subfolders underneath them.
+//! A right click is the third gesture, and the only one that leaves the app: the folder's
+//! menu opens it in the OS file manager.
 
 use std::path::Path;
 
@@ -74,6 +76,8 @@ fn folder_row<'a>(node: Row, current: Option<&Path>) -> Element<'a, Message> {
 	.style(move |theme: &Theme| ui::row_style(theme, selected));
 
 	mouse_area(body)
+		// The path is cloned for the right press: the left press below moves the original.
+		.on_right_press(Message::FolderMenuOpened(node.path.clone()))
 		.on_press(Message::FolderSelected(node.path))
 		.into()
 }
