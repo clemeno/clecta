@@ -138,6 +138,17 @@ impl Tree {
 		unlisted
 	}
 
+	/// The folders whose children are on screen: every open folder that is itself shown. What
+	/// the tree watches (PLAN §9) — an open folder inside a closed one draws nothing, so a
+	/// change in it has nothing to redraw.
+	pub fn open(&self) -> Vec<PathBuf> {
+		self.rows()
+			.into_iter()
+			.filter(|row| row.expanded)
+			.map(|row| row.path)
+			.collect()
+	}
+
 	/// The visible rows, depth-first, in the order they are drawn.
 	pub fn rows(&self) -> Vec<Row> {
 		let mut rows = Vec::new();
@@ -280,5 +291,28 @@ mod tests {
 		// Assert: exactly the unlisted one — re-reading the cached ancestors would be
 		// filesystem work nobody asked for.
 		assert_eq!(needed, [PathBuf::from("/music/set")]);
+	}
+
+	#[test]
+	fn the_open_folders_are_the_ones_whose_children_are_shown() {
+		// Arrange: `/music/set` open inside `/music`, then `/music` closed over it.
+		let mut tree = listed_tree();
+		let _ = tree.expand(Path::new("/"));
+		let _ = tree.expand(Path::new("/music"));
+		let _ = tree.expand(Path::new("/music/set"));
+
+		// Act / Assert: all three draw their children.
+		assert_eq!(
+			tree.open(),
+			[
+				PathBuf::from("/"),
+				PathBuf::from("/music"),
+				PathBuf::from("/music/set")
+			]
+		);
+
+		// Act / Assert: closing `/music` hides `/music/set`, which stays open but shows nothing.
+		tree.collapse(Path::new("/music"));
+		assert_eq!(tree.open(), [PathBuf::from("/")]);
 	}
 }

@@ -1251,9 +1251,12 @@ and re-drawing one is flat (above), so "just re-list it" is an answer the app ca
 give often. Deferred features get cheaper when the things under them get fixed, and that is
 the argument for fixing the things under them.
 
-**One folder, non-recursively: the one the pane is showing.** The tree lists its own and is
-not watched — a ceiling, not an oversight, and the cost of lifting it is one watcher per
-expanded folder rather than one for the app.
+**One folder, non-recursively: the one the pane is showing.** The tree's open folders are
+watched too, since Q88, on a watcher of their own: `Tree::open` names every folder whose
+children are on screen, and the subscription is keyed on that set. One `notify` watcher takes
+any number of paths, so the "one watcher per expanded folder" this section once priced was
+never the cost — opening or closing a folder rebuilds one watcher over a handful of paths. Any
+event re-lists every open folder, by the same reasoning as the pane's: what changed is not read.
 
 Three decisions worth the words:
 
@@ -2557,9 +2560,6 @@ path, so `/ponytail-debt` can harvest them later.
   a power of two — a 3/4 heard as 4/4 is ×1.333, which two buttons cannot reach.
 - **Headphone cue / pre-listen.** Needs a *second* output device and a second mixer —
   the point at which the "one shared stream" decision in §4 has to be revisited.
-- **Watching the tree.** The files pane watches the folder it shows (§9); the tree does not
-  watch the folders it lists. One watcher per expanded folder against one for the app, for a
-  pane whose contents change far less often.
 - **Recursive / multi-file drops**, and drag-*out* to the desktop (iced cannot originate
   an OS drag at all — cmote §29 there).
 - **Positional OS drops** — blocked upstream in winit, not in clecta (§10). If winit ever
@@ -3415,6 +3415,7 @@ decided.
 | Q85 | What the band above the players shows, and where | **Both players' rhythm on one playhead, with beats and bars, in a full-width band on top, four seconds either side; the user chose all three (2026-11-21).** *Scope*: the scrolling loudness, the beat grid and the bar lines. Loudness only, or beats without bars, were the smaller options. The user took bars, knowing the downbeat would be a guess, and the guess is a vote by accent rather than an arbitrary beat (§14f). *Place*: one band above the players and the mixer, the lanes stacked on one centre line. A strip in each player was turned down, because the two would be 600 px apart, which defeats comparing them. *Zoom*: fixed. Buttons are the upgrade, unasked for. Built from the scan's own numbers: the tempo's envelope at 10 ms, and the phase from the angle of the Fourier bin that already refines the tempo. Stored in a fifth table of the all-or-nothing set, at Q40's price of one re-preparation | §14f, §14d, §11c, Q40 |
 | Q86 | Why Stop and a scrub back did nothing to the sound of some WebMs | **A seek back that lands past the packet in hand now fails, and the engine re-opens the file and seeks forward from its start — §7's fallback, written down from the start and never reached.** The `ponytail:` notes on Stop and on seeking said a stream that cannot seek would fail loudly and keep its position. A sweep of those notes tested it, and the failure was silent. symphonia's Matroska reader, with no cues, only reads forward. Asked for a place behind it, it answers with the next packet it holds and reports a successful seek. So the playhead went back and the sound did not. The vendored decoder now treats that answer as the `ForwardOnly` the reader never gave, which is the same error upstream returns when a reader does say so. `Engine::seek` and `stop` catch that one error, and only that one: they re-load the file, seek forward, and resume playing if the player was playing. Every other failure comes back as before, with the player untouched, so the model still never claims a move the audio did not make. Pinned on the real engine with a drained mixer: 0.6 s into a one-second cueless WebM, a seek to 0.2 s leaves 0.8 s to play, not 0.4 | §7, §14b, Q72 |
 | Q87 | Whether `settings.json` is written in place | **No — a temporary file and a rename, which revisits §11's plain write.** The plain write was justified by what it risked, a crash losing the fader positions. The file has since taken on the three queues and the hand-corrected tempos, and a torn file reads back as defaults, so a kill during the write now costs work that nothing can redo. The fix is `std::fs::rename`, which replaces the target on both targets. No `fsync`: the gap being closed is the process dying, not the machine | §11, §14d |
+| Q88 | Whether the tree watches the folders it shows | **Yes — every open folder that is itself shown, on one watcher keyed on the set; the user asked for it (2026-12-18).** §9 priced this as one watcher per expanded folder. That was wrong: one `notify` watcher takes as many paths as it is given, so the cost is rebuilding one watcher whenever a folder opens or closes. `watch` became `watch_folders(folders, message)`, with the pane and the tree as two thin callers, and the tree has its own `tree_stale` flag and settle timer, which re-list every open folder. Reading which folder an event names was turned down for the pane's reason: a dropped event would then mean a missed folder, and re-listing a handful of folders costs nothing. A folder open inside a closed one is not watched, because nothing of it is drawn. One known cost on Windows: a watched folder's open handle stops its ancestors being renamed, as the pane's own watcher already did for one folder | §9, §14 |
 
 Nothing is open. Q5 and Q6 were the two the plan deliberately left for a compiler to
 answer; both were settled by a throwaway spike, which is now deleted — what it proved

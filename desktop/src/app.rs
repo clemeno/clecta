@@ -239,6 +239,10 @@ pub enum Message {
 	/// The OS says something in the shown folder changed. Not a re-list: it arms the settle
 	/// timer, because one dropped folder is a burst of these (PLAN §9).
 	FolderTouched,
+	/// The same for a folder the tree shows open: arms the tree's own settle timer.
+	TreeTouched,
+	/// The tree's settle timer: re-list every open folder.
+	TreeSettled,
 	/// The files pane was scrolled. Not a preference — the view needs it to know which rows
 	/// are worth building (PLAN §9).
 	Scrolled(scrollable::Viewport),
@@ -400,6 +404,8 @@ pub struct Clecta {
 	/// settle timer the same way `dirty` drives the autosave: it exists only while this is
 	/// true, so a folder nothing is happening in costs nothing (PLAN §9).
 	stale: bool,
+	/// The same, for the folders the tree shows open.
+	tree_stale: bool,
 	/// The three queues, indexed by `QueueId::index` (PLAN §7a): one in front of each player,
 	/// and the shared one between them.
 	queues: Queues,
@@ -630,6 +636,7 @@ impl Clecta {
 			notice,
 			dirty: false,
 			stale: false,
+			tree_stale: false,
 			// The zip between the file's two orderings is the file's own business (Q55).
 			queues: Queues::restored(settings.queues()),
 			// Opened here rather than lazily, for the same reason `Settings::load` is read
@@ -774,6 +781,19 @@ impl Clecta {
 			Subscription::none()
 		};
 
+		// The tree's folders, the same two ways: watched while open, settled while stale.
+		let open = self.tree.open();
+		let tree_watcher = if open.is_empty() {
+			Subscription::none()
+		} else {
+			Subscription::run_with(open, watch_tree)
+		};
+		let tree_settle = if self.tree_stale {
+			time::every(WATCH_SETTLE).map(|_| Message::TreeSettled)
+		} else {
+			Subscription::none()
+		};
+
 		// The queue scroll a drag is holding an edge down for. Same rule again: it exists
 		// only while a pointer is actually resting on an edge.
 		let scrolling = if self.drag.scrolling().is_some() {
@@ -798,6 +818,8 @@ impl Clecta {
 			divider,
 			watcher,
 			settle,
+			tree_watcher,
+			tree_settle,
 			scrolling,
 			collapse,
 			keyboard(),
@@ -1094,6 +1116,13 @@ impl Clecta {
 			}
 
 			Message::FolderTouched => self.stale = true,
+
+			Message::TreeTouched => self.tree_stale = true,
+
+			Message::TreeSettled => {
+				self.tree_stale = false;
+				return Task::batch(self.tree.open().into_iter().map(list_folders));
+			}
 
 			Message::QueueSelected(id, index) => {
 				// The press both moves the selection and arms a drag with it, exactly as a
@@ -2658,14 +2687,25 @@ fn gestures() -> Subscription<Message> {
 /// matching the `fn` pointer at all. Nothing is borrowed past the clone on the first line.
 #[allow(clippy::ptr_arg)]
 fn watch(folder: &PathBuf) -> impl Stream<Item = Message> + use<> {
-	let folder = folder.clone();
+	watch_folders(vec![folder.clone()], Message::FolderTouched)
+}
 
+/// The same for the tree: every folder whose children it shows, on one watcher (PLAN §9). Keyed
+/// on the whole set, so opening or closing a folder builds the watcher again — a handful of
+/// `watch` calls, against a watcher per folder to keep in step with the tree by hand.
+#[allow(clippy::ptr_arg)]
+fn watch_tree(folders: &Vec<PathBuf>) -> impl Stream<Item = Message> + use<> {
+	watch_folders(folders.clone(), Message::TreeTouched)
+}
+
+/// One watcher over `folders`, sending `touched` for every change in any of them.
+fn watch_folders(folders: Vec<PathBuf>, touched: Message) -> impl Stream<Item = Message> {
 	stream::channel(4, async move |sender| {
 		let handler = move |event: notify::Result<notify::Event>| {
 			if event.is_ok() {
 				// Cloned per event because the handler is `Fn` and `try_send` needs `&mut`.
 				// A clone of an `mpsc::Sender` is a refcount bump.
-				let _ = sender.clone().try_send(Message::FolderTouched);
+				let _ = sender.clone().try_send(touched.clone());
 			}
 		};
 
@@ -2674,8 +2714,12 @@ fn watch(folder: &PathBuf) -> impl Stream<Item = Message> + use<> {
 			Err(error) => return eprintln!("clecta: cannot watch folders: {error}"),
 		};
 
-		if let Err(error) = watcher.watch(&folder, RecursiveMode::NonRecursive) {
-			return eprintln!("clecta: cannot watch {}: {error}", folder.display());
+		// One folder that cannot be watched — a locked one, a vanished drive — leaves the rest
+		// watched.
+		for folder in &folders {
+			if let Err(error) = watcher.watch(folder, RecursiveMode::NonRecursive) {
+				eprintln!("clecta: cannot watch {}: {error}", folder.display());
+			}
 		}
 
 		// Park here for as long as the subscription lives, because the watcher has to live
