@@ -118,14 +118,19 @@ impl Drag {
 		self.release();
 	}
 
-	/// Whether an in-app drag is in flight, which is what makes the panels drop targets.
-	pub fn is_armed(&self) -> bool {
-		self.carried.is_some()
+	/// Whether something is being aimed — an in-app drag, or files from outside hovering —
+	/// which is what makes the panels drop targets (PLAN §10, Q91).
+	pub fn is_aiming(&self) -> bool {
+		self.carried.is_some() || self.files
 	}
 
-	/// The pointer has entered a place a release could land.
+	/// The pointer has entered a place a release could land. Heard only while something is
+	/// aimed: a target that reports late, after its drop has landed, would otherwise leave a
+	/// hover behind for the next plain click to land on.
 	pub fn over(&mut self, target: DropTarget) {
-		self.hover = Some(target);
+		if self.is_aiming() {
+			self.hover = Some(target);
+		}
 	}
 
 	/// The pointer has left a panel. Compared rather than merely cleared: every panel sees the
@@ -151,9 +156,15 @@ impl Drag {
 		self.edge
 	}
 
-	/// Files from outside have started or stopped hovering the window.
+	/// Files from outside have started or stopped hovering the window. Leaving takes the hover
+	/// and the edge with it, as a release does: the targets go when the files do, so none of
+	/// them would report the pointer leaving.
 	pub fn files_hovered(&mut self, hovering: bool) {
 		self.files = hovering;
+		if !hovering && self.carried.is_none() {
+			self.hover = None;
+			self.edge = None;
+		}
 	}
 
 	/// One file of an OS drop has arrived (PLAN §10, Q90). winit sends a drop as one event per
@@ -192,20 +203,16 @@ impl Drag {
 	/// The player a release would land on right now, given the one an unaimed load would pick.
 	/// Exactly one or none, or the ring would promise aiming the app cannot do.
 	pub fn ring(&self, idle: DeckId) -> Option<DeckId> {
-		if self.files {
-			// An OS drag carries no position, so the target is derived — and shown before the
-			// release rather than discovered after it (PLAN §10).
-			Some(idle)
-		} else if self.carried.is_some() {
-			// An in-app drag is truly aimed: the pointer is ours the whole way. A drag headed
-			// for a *queue* lights no player — the caret there is showing where it goes, and
-			// two indicators at once would each be half a lie.
-			match self.hover {
-				Some(DropTarget::Player(id)) => Some(id),
-				_ => None,
-			}
-		} else {
-			None
+		match self.hover {
+			// Aimed at a player, from inside or from outside (Q91): that one.
+			Some(DropTarget::Player(id)) if self.is_aiming() => Some(id),
+			// A drag headed for a *queue* lights no player — the caret there is showing where
+			// it goes, and two indicators at once would each be half a lie.
+			Some(DropTarget::Row(..)) => None,
+			// Files from outside over no target land on the idle player, so the ring says so
+			// before the release rather than after it (PLAN §10).
+			_ if self.files => Some(idle),
+			_ => None,
 		}
 	}
 
@@ -214,9 +221,7 @@ impl Drag {
 	/// is ever drawn — the same "one indicator, and it tells the truth" rule as the ring.
 	pub fn caret(&self, queue: QueueId) -> Option<usize> {
 		match self.hover {
-			Some(DropTarget::Row(id, index)) if id == queue && self.carried.is_some() => {
-				Some(index)
-			}
+			Some(DropTarget::Row(id, index)) if id == queue && self.is_aiming() => Some(index),
 			_ => None,
 		}
 	}
@@ -264,7 +269,7 @@ mod tests {
 		drag.arm(Vec::new(), None);
 
 		// Assert
-		assert!(!drag.is_armed());
+		assert!(!drag.is_aiming());
 	}
 
 	#[test]
@@ -325,6 +330,61 @@ mod tests {
 		assert_eq!(drag.ring(DeckId::Two), Some(DeckId::Two));
 	}
 
+	/// Files from outside are aimed like an in-app drag once the pointer can be asked for
+	/// (Q91): over a player its ring, over a row the caret, over nothing the idle player.
+	#[test]
+	fn files_from_outside_light_what_the_pointer_is_over() {
+		// Arrange
+		let mut drag = Drag::default();
+		drag.files_hovered(true);
+
+		// Act / Assert: over Player 1 while Player 2 is the idle one.
+		drag.over(DropTarget::Player(DeckId::One));
+		assert_eq!(drag.ring(DeckId::Two), Some(DeckId::One));
+
+		// Act / Assert: over a row, the caret and no ring.
+		drag.over(DropTarget::Row(CUE, 1));
+		assert_eq!(drag.caret(CUE), Some(1));
+		assert_eq!(drag.ring(DeckId::Two), None);
+
+		// Act / Assert: off the queue, back to the idle player.
+		drag.out(Zone::Queue(CUE));
+		assert_eq!(drag.ring(DeckId::Two), Some(DeckId::Two));
+
+		// Act / Assert: dropped there, the drop lands on what the pointer was over.
+		drag.over(DropTarget::Player(DeckId::One));
+		drag.file_dropped(PathBuf::from("/m/a.mp3"));
+		assert_eq!(
+			drag.take_drop(),
+			Some((
+				Some(DropTarget::Player(DeckId::One)),
+				vec![PathBuf::from("/m/a.mp3")]
+			))
+		);
+	}
+
+	/// A target can report the pointer after its drop has landed — the files are gone and the
+	/// cursor is iced's stale one again. Heard then, it would leave a hover for the next plain
+	/// click to land on; and files leaving the window take the hover with them.
+	#[test]
+	fn a_hover_exists_only_while_something_is_aimed() {
+		// Arrange
+		let mut drag = Drag::default();
+
+		// Act / Assert: nothing aimed, so a report is ignored.
+		drag.over(DropTarget::Player(DeckId::One));
+		drag.arm(rows(), None);
+		assert!(drag.release().is_none(), "a click lands on nothing");
+
+		// Act / Assert: files hover a player, then leave the window.
+		drag.files_hovered(true);
+		drag.over(DropTarget::Player(DeckId::One));
+		drag.files_hovered(false);
+		assert_eq!(drag.ring(DeckId::Two), None);
+		drag.arm(rows(), None);
+		assert!(drag.release().is_none(), "the hover went with the files");
+	}
+
 	#[test]
 	fn nothing_is_ringed_or_careted_at_rest() {
 		// Arrange: a hover with nothing armed, which the panels never report, but a stale one
@@ -381,7 +441,7 @@ mod tests {
 		let (target, carried) = landing.expect("a landing");
 		assert_eq!(target, DropTarget::Row(CUE, 3));
 		assert_eq!(carried.from, Some((QueueId::Shared, vec![0])));
-		assert!(!drag.is_armed());
+		assert!(!drag.is_aiming());
 		assert_eq!(
 			drag.scrolling(),
 			None,
@@ -400,7 +460,7 @@ mod tests {
 
 		// Assert
 		assert!(landing.is_none());
-		assert!(!drag.is_armed());
+		assert!(!drag.is_aiming());
 	}
 
 	#[test]
@@ -428,7 +488,7 @@ mod tests {
 		drag.disarm();
 
 		// Assert
-		assert!(!drag.is_armed());
+		assert!(!drag.is_aiming());
 		assert_eq!(drag.scrolling(), None);
 	}
 

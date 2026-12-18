@@ -1508,12 +1508,24 @@ gives `draggingLocation` on `draggingUpdated:`, Windows gives `pt` to
 (a winit PR adding the position, then iced surfacing it) — not something clecta can work
 around in its own code.
 
+**That last sentence was wrong, and Q91 is the correction.** The drop's position is lost on
+the way up. The *pointer's* position is not: the OS answers "where is the pointer?" at any
+moment, during a drag as at rest. `ui/pointer.rs`, the root widget that already reported
+right presses, asks while files hover. On Windows that is `GetCursorPos`, the window under
+the pointer if it is this process's, and `ScreenToClient` scaled by the window's DPI. On
+macOS it is `NSEvent.mouseLocation`, the app's window at that point, and the content view's
+coordinates. The widget then hands the answer to everything under it as the cursor. iced 0.14's
+`mouse_area` re-tests enter and leave on *any* event whose cursor differs from the last one,
+not only on moves. So the drop targets built for in-app drags light and leave on their own,
+with no new target code. Nothing else wakes the window during the drag, so the widget books
+its own redraw every 33 ms while files hover, and only then.
+
 ### What this means for clecta
 
 | Gesture | Position known? | Targeting |
 |---|---|---|
 | **In-app** — drag a row out of the files pane onto a player | **yes** — the pointer is ours the whole time, tracked by `mouse_area` exactly as cmote's grid and tree do | the player under the cursor highlights and receives the drop. Fully aimable, no compromise |
-| **OS** — drag a file in from Finder / Explorer | **no**, and not fixable locally (above) | **the idle player wins** — a rule derived from state, below |
+| **OS** — drag a file in from Finder / Explorer | **asked of the OS** since Q91 (above); not given by the event | the player or queue row under the pointer; released over neither, **the idle player wins** — a rule derived from state, below |
 
 Note the in-app drag is *more* capable than cmote's OS drop, not less: because clecta owns
 the pointer, the in-app gesture gets the per-player highlight and true aiming that cmote's
@@ -1614,9 +1626,9 @@ where the pointer is. Two things grew:
   instead. The old "only clear if it is still mine" guard was already the right idea for two
   player panels; it is *load-bearing* now that the panels number three queues of rows.
 
-An **OS** drop is unchanged and still lands on the idle player. It carries no position, so it
-cannot aim at a queue any more than it could aim at a player — the same upstream limitation,
-now with more targets it cannot reach.
+An **OS** drop lands where the pointer is since Q91: a player, or a queue above the row under
+it, through the same targets and the same `land` an in-app drag uses. Released over neither,
+it lands on the idle player.
 
 ---
 
@@ -2565,11 +2577,7 @@ path, so `/ponytail-debt` can harvest them later.
 - **Headphone cue / pre-listen.** Needs a *second* output device and a second mixer —
   the point at which the "one shared stream" decision in §4 has to be revisited.
 - **Drag-*out* to the desktop** (iced cannot originate an OS drag at all — cmote §29
-  there). Multi-file and folder drops came off this list in Q90.
-- **Positional OS drops** — blocked upstream in winit, not in clecta (§10). If winit ever
-  surfaces `draggingLocation` / `IDropTarget`'s `pt`, `os_drop_target` demotes to the
-  fallback for "released somewhere that is not a player" and the aiming starts working
-  with no other change.
+  there). Multi-file and folder drops came off this list in Q90, aimed OS drops in Q91.
 
 ---
 
@@ -3420,7 +3428,8 @@ decided.
 | Q87 | Whether `settings.json` is written in place | **No — a temporary file and a rename, which revisits §11's plain write.** The plain write was justified by what it risked, a crash losing the fader positions. The file has since taken on the three queues and the hand-corrected tempos, and a torn file reads back as defaults, so a kill during the write now costs work that nothing can redo. The fix is `std::fs::rename`, which replaces the target on both targets. No `fsync`: the gap being closed is the process dying, not the machine | §11, §14d |
 | Q88 | Whether the tree watches the folders it shows | **Yes — every open folder that is itself shown, on one watcher keyed on the set; the user asked for it (2026-12-18).** §9 priced this as one watcher per expanded folder. That was wrong: one `notify` watcher takes as many paths as it is given, so the cost is rebuilding one watcher whenever a folder opens or closes. `watch` became `watch_folders(folders, message)`, with the pane and the tree as two thin callers, and the tree has its own `tree_stale` flag and settle timer, which re-list every open folder. Reading which folder an event names was turned down for the pane's reason: a dropped event would then mean a missed folder, and re-listing a handful of folders costs nothing. A folder open inside a closed one is not watched, because nothing of it is drawn. One known cost on Windows: a watched folder's open handle stops its ancestors being renamed, as the pane's own watcher already did for one folder | §9, §14 |
 | Q89 | What the app does when its audio device goes | **Pauses both players where they stand, looks for a device once a second, and puts both tracks back at those places, still paused; the user asked for recovery (2026-12-18), and the pause is the convention a phone keeps when headphones come out.** cpal 0.18 already follows the system's default device on both targets. A stream opened on the default plays on through a replacement, and says only `DeviceChanged`. So headphones out with speakers still there is not a loss at all. What is left is a device gone with nothing to replace it, or a stream invalidated. `Engine::new` takes a `lost` callback, and the stream's error callback calls it once for exactly those kinds (`is_fatal`), so the app hears about it through a one-shot channel a `Task` awaits. No timer polls a flag. The answer carries the engine's generation, so a late word about an engine already replaced is ignored. On the loss, the engine is dropped and a playing player is moved to Paused, so the model keeps its position. While there is no engine, a one-second `ReconnectDue` tries again, silently, and the button does the same out loud. The reconnect re-loads each track into the audio alone (`Deck::reopened`) and seeks it to the model's position, where the old reconnect re-ran the whole load and came back at 0. Resuming by itself was turned down: the sound would come back out of whatever the OS now calls the default, mid-set, at full fader | §11, §14, §7 |
-| Q90 | What a drop from outside of several files, or of a folder, does | **The same as five rows dragged out of the files pane: a batch. The user asked for it (2026-12-18).** §10's "one file" was written when there were two players and no queue. Q9a's `load_batch` has answered "load these five" since then, so the drop now lands through the same door. An in-app release and an OS drop share `land(target, carried)`, pulled out of the release arm. The drop's files are gathered in `Drag` (`file_dropped`), because winit sends one event per file and nothing after the last. A 50 ms settle timer, alive only while a drop is gathering, takes the lot. `fsio::media_in` then runs off the GUI thread: each dropped folder through `media_tree`, the walk `Prepare folder` already trusts, and non-media counted for the notice. The whole list is sorted the pane's way, because Explorer sends the file under the pointer first, and an album dragged by its fifth track would otherwise start there. It is also deduplicated, for a folder dropped with a file from inside it. `drop_outcome`, the per-file policy that declined folders and every file after the first, is gone with its four tests | §10, §9a, §11b, §14 |
+| Q90 | What a drop from outside of several files, or of a folder, does | **The same as five rows dragged out of the files pane: a batch. The user asked for it (2026-12-18).** §10's "one file" was written when there were two players and no queue. §9a's `load_batch` has answered "load these five" since then, so the drop now lands through the same door. An in-app release and an OS drop share `land(target, carried)`, pulled out of the release arm. The drop's files are gathered in `Drag` (`file_dropped`), because winit sends one event per file and nothing after the last. A 50 ms settle timer, alive only while a drop is gathering, takes the lot. `fsio::media_in` then runs off the GUI thread: each dropped folder through `media_tree`, the walk `Prepare folder` already trusts, and non-media counted for the notice. The whole list is sorted the pane's way, because Explorer sends the file under the pointer first, and an album dragged by its fifth track would otherwise start there. It is also deduplicated, for a folder dropped with a file from inside it. `drop_outcome`, the per-file policy that declined folders and every file after the first, is gone with its four tests | §10, §9a, §11b, §14 |
+| Q91 | Whether a drop from outside can be aimed at a player or a queue row | **Yes — by asking the OS where the pointer is, which §10 said clecta could not do. The user asked for it (2026-12-18).** §10 was right that winit throws the drop's position away. It was wrong that nothing local could recover it: the pointer's position is one OS call away at any moment. `ui::pointer::os_cursor` asks it: on Windows four Win32 calls, filtered to a window of this process and scaled by its DPI; on macOS three AppKit messages, from `windowWithWindowNumber`, which knows only this app's windows. While files hover, the root widget asks every 33 ms, booking its own redraw because the OS sends the window nothing during the drag, and passes the answer down as the cursor. iced 0.14's `mouse_area` re-tests enter and leave on any event whose cursor changed, so the in-app drag's targets (players, queue rows, queue edges) aim an OS drop unchanged. They become targets while files hover (`Drag::is_aiming`), not only while a drag is armed. The widget now publishes the dropped file too, *after* its children have seen the release point, so the target is known before the drop. The subscription could not promise that order. `Drag::over` is heard only while something is aimed, and files leaving the window take the hover with them. Otherwise a target reporting the stale cursor after the drop would leave a hover for the next plain click to land on. Released over nothing, the drop still goes to the idle player, and the ring says so. The dependencies are `windows-sys` and `objc2-app-kit`, at the versions cpal, notify and rfd already pull in, so nothing new compiles. The macOS half is checked by `clippy --target x86_64-apple-darwin` and has not run | §10, §6, §14 |
 
 Nothing is open. Q5 and Q6 were the two the plan deliberately left for a compiler to
 answer; both were settled by a throwaway spike, which is now deleted — what it proved

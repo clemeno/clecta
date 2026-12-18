@@ -53,6 +53,32 @@ serde_json = "1.0.157"
 # exact version rodio resolves, so the tree still holds one symphonia.
 symphonia = { version = "0.5.5", default-features = false }
 
+# Where the pointer is while a file from outside is dragged over the window (PLAN §10, Q91):
+# the OS sends the window no moves then, and winit drops the position its drop target is given,
+# so `ui/pointer.rs` asks the OS. Four Win32 calls on Windows and three AppKit messages on macOS,
+# from crates already in the tree at these versions (cpal, notify and rfd use them), so nothing
+# new is compiled and no C toolchain is asked for (PLAN §11).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+	"Win32_Foundation",
+	"Win32_Graphics_Gdi",
+	"Win32_System_Threading",
+	"Win32_UI_HiDpi",
+	"Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+	"std",
+	"NSApplication",
+	"NSEvent",
+	"NSResponder",
+	"NSView",
+	"NSWindow",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSGeometry"] }
+
 # rodio 0.23.0 exactly as published, plus changes in `src/decoder/symphonia.rs`, every change
 # block marked `clecta patch` (`scripts/check-vendor.sh` holds it to that). A fix: it read a
 # file's length and resolved its seeks on the container's *default* track while decoding a

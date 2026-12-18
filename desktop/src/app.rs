@@ -2426,6 +2426,7 @@ impl Clecta {
 				.spacing(STATUS_GAP)
 				.padding(WINDOW_PADDING),
 			Message::PointerPressed,
+			Message::FileDropped,
 		);
 
 		// The one place anything is drawn over the window (PLAN §14d), and the window goes
@@ -2519,7 +2520,7 @@ impl Clecta {
 				&self.tempos,
 				// One value rather than three arguments, and `None` at rest: everything a
 				// queue does differently during a drag arrives together.
-				self.drag.is_armed().then(|| ui::queue::Dragging {
+				self.drag.is_aiming().then(|| ui::queue::Dragging {
 					insertion: self.drag.caret(id),
 					edge: self
 						.drag
@@ -2566,7 +2567,7 @@ impl Clecta {
 		(self.sweep % SWEEP_STEPS) as f32 / SWEEP_STEPS as f32
 	}
 
-	/// One player, made a drop target only while an in-app drag is in flight.
+	/// One player, made a drop target only while something is being aimed at it — an in-app drag, or files from outside (Q91).
 	///
 	/// Attached conditionally because `mouse_area` reports every crossing of the panel,
 	/// dragging or not, and outside a drag there is nothing to do with that.
@@ -2599,7 +2600,7 @@ impl Clecta {
 			sweep,
 		);
 
-		if !self.drag.is_armed() {
+		if !self.drag.is_aiming() {
 			return panel;
 		}
 
@@ -2727,11 +2728,10 @@ fn shortcut(key: &Key, modifiers: Modifiers) -> Option<Message> {
 /// someone let go over the Play button.
 fn gestures() -> Subscription<Message> {
 	event::listen_with(|event, _status, _window| match event {
-		// The OS drop, exactly the three events cmote used. Not one of them carries a
-		// position, and winit is where that is lost (PLAN §10).
+		// The OS drop's hover, two of the three events cmote used. The drop itself is published
+		// by `ui::pointer`, after the targets under the pointer have said where it is (Q91).
 		iced::Event::Window(window::Event::FileHovered(_)) => Some(Message::FilesHovered(true)),
 		iced::Event::Window(window::Event::FilesHoveredLeft) => Some(Message::FilesHovered(false)),
-		iced::Event::Window(window::Event::FileDropped(path)) => Some(Message::FileDropped(path)),
 		// The end of an in-app drag. `ponytail:` this fires on every left release in the
 		// app, including the hundreds that are ordinary clicks; the handler leaves in one
 		// comparison when no drag is armed, which is cheaper than gating the subscription.
