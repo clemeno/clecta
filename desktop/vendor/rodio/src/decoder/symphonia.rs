@@ -331,6 +331,14 @@ impl Source for SymphoniaDecoder {
             }
             other => other.map_err(Arc::new).map_err(SeekError::Demuxer),
         }?;
+        // clecta patch: a demuxer that only reads forward and does not say so — Matroska without
+        // cues — answers a target behind the packet in hand with the next packet it holds, and
+        // the seek went nowhere while claiming success. Fail it as if it had said `ForwardOnly`.
+        if seek_res.required_ts < self.span_ts && seek_res.actual_ts > self.span_ts {
+            return Err(source::SeekError::SymphoniaDecoder(
+                SeekError::RandomAccessNotSupported,
+            ));
+        }
 
         // Seeking is a demuxer operation without the decoder knowing about it,
         // so we need to reset the decoder to make sure it's in sync and prevent

@@ -176,13 +176,10 @@ impl Engine {
 	/// Pause FIRST, then seek — rodio applies control changes on a 5 ms tick and
 	/// `try_seek` blocks until the audio thread has done the seek, so the other order
 	/// leaves the playhead at 5 ms instead of 0. The spike is what caught that.
-	pub fn stop(&self, id: DeckId) -> Result<()> {
-		let player = self.player(id);
-		player.pause();
-		player
-			.try_seek(Duration::ZERO)
-			.context("cannot rewind this stream")?;
-		Ok(())
+	pub fn stop(&self, id: DeckId, path: &Path) -> Result<()> {
+		self.player(id).pause();
+		self.seek_or_reopen(id, Duration::ZERO, path)
+			.context("cannot rewind this stream")
 	}
 
 	/// Move the playhead, leaving the transport exactly as it was (PLAN §14).
@@ -193,14 +190,32 @@ impl Engine {
 	/// would gap, and a paused one would need a `play` afterwards it never asked for. The
 	/// cost is that the landing point can be a tick out, which is inaudible in a track and
 	/// invisible in a 400-pixel strip.
-	pub fn seek(&self, id: DeckId, to: Duration) -> Result<()> {
+	pub fn seek(&self, id: DeckId, to: Duration, path: &Path) -> Result<()> {
 		// `to` is a place in the *file*, and it arrives at the decoder as one: rodio's speed
 		// stage would scale every seek by its factor on the way down, but that factor is 1.0
 		// for the life of the app — the rate is the wrapper's job, and so is recording where
 		// the seek landed (PLAN §7c).
-		self.player(id)
-			.try_seek(to)
-			.context("cannot seek this stream")?;
+		self.seek_or_reopen(id, to, path)
+			.context("cannot seek this stream")
+	}
+
+	/// PLAN §7's fallback for a stream that cannot seek back — a WebM without cues reads only
+	/// forward: open the file again and seek forward from its start, leaving the player playing
+	/// or paused as it was. Any other failure comes back as it came, the player untouched.
+	fn seek_or_reopen(&self, id: DeckId, to: Duration, path: &Path) -> Result<()> {
+		use rodio::decoder::symphonia::SeekError::RandomAccessNotSupported;
+		use rodio::source::SeekError::SymphoniaDecoder;
+
+		let sought = self.player(id).try_seek(to);
+		if !matches!(sought, Err(SymphoniaDecoder(RandomAccessNotSupported))) {
+			return Ok(sought?);
+		}
+		let paused = self.player(id).is_paused();
+		self.load(id, path)?;
+		self.player(id).try_seek(to)?;
+		if !paused {
+			self.play(id);
+		}
 		Ok(())
 	}
 
@@ -1122,26 +1137,12 @@ pub(crate) mod tests {
 	/// second of output has to have played one second of the second file.
 	#[test]
 	fn a_player_plays_each_file_at_its_own_rate_whatever_it_held_before() {
-		use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+		use std::sync::atomic::Ordering::Relaxed;
 
 		// Arrange: a 44.1 kHz engine nobody but this test listens to, and silence at 48 kHz and
 		// at 44.1 kHz — the WebM's rate and the MP4's.
 		const OUT: u32 = 44_100;
-		let (mix, mut mixed) = rodio::mixer::mixer(
-			std::num::NonZero::new(2).unwrap(),
-			std::num::NonZero::new(OUT).unwrap(),
-		);
-		let engine = Engine::on(mix, String::new());
-		let (pulled, running) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(true)));
-		let drain = {
-			let (pulled, running) = (Arc::clone(&pulled), Arc::clone(&running));
-			std::thread::spawn(move || {
-				while running.load(Relaxed) {
-					mixed.next();
-					pulled.fetch_add(1, Relaxed);
-				}
-			})
-		};
+		let (engine, pulled, stop) = drained(OUT);
 		// Output frames are stereo: two samples a frame.
 		let seconds_out = |samples: u64| samples as f64 / f64::from(OUT * 2);
 		let after = |seconds: f64| {
@@ -1172,8 +1173,7 @@ pub(crate) mod tests {
 		let (out_from, file_from) = (pulled.load(Relaxed), engine.position(DeckId::One));
 		after(1.5);
 		let (out_to, file_to) = (pulled.load(Relaxed), engine.position(DeckId::One));
-		running.store(false, Relaxed);
-		drain.join().expect("the drain");
+		stop();
 
 		// Assert: the file advanced as far as the output did, not 48 000 / 44 100 as far.
 		let played = seconds_out(out_to - out_from);
@@ -1182,6 +1182,73 @@ pub(crate) mod tests {
 			(file / played - 1.0).abs() < 0.02,
 			"{played:.3} s of output played {file:.3} s of the file"
 		);
+	}
+
+	/// A WebM without cues reads only forward, and a seek back in one went nowhere while saying
+	/// it had: Stop and a scrub back moved the playhead and not the sound. The engine now opens
+	/// the file again and seeks forward from its start (PLAN §7), and a playing player plays on.
+	#[test]
+	fn a_seek_back_in_a_webm_without_cues_lands_where_it_was_aimed() {
+		use std::sync::atomic::Ordering::Relaxed;
+
+		// Arrange: 0.6 s into a one-second WebM with no cues, playing.
+		const OUT: u32 = 48_000;
+		let (engine, pulled, stop) = drained(OUT);
+		let seconds_out = |samples: u64| samples as f64 / f64::from(OUT * 2);
+		let path = std::env::temp_dir().join("clecta-no-cues-back.webm");
+		std::fs::write(&path, video_first_webm(1_000, None, 0)).expect("writing the fixture");
+		engine
+			.load(DeckId::One, &path)
+			.expect("loading the fixture");
+		engine.play(DeckId::One);
+		while engine.position(DeckId::One) < Duration::from_millis(600) {
+			std::thread::yield_now();
+		}
+
+		// Act: back to 0.2 s, then play to the end — or give up after two seconds of output.
+		let sought = engine.seek(DeckId::One, Duration::from_millis(200), &path);
+		let from = pulled.load(Relaxed);
+		while !engine.finished(DeckId::One) && seconds_out(pulled.load(Relaxed) - from) < 2.0 {
+			std::thread::yield_now();
+		}
+		let left = seconds_out(pulled.load(Relaxed) - from);
+		stop();
+		let _ = std::fs::remove_file(&path);
+
+		// Assert: 0.8 s of sound after the seek, not the 0.4 a stream left where it was plays.
+		assert!(sought.is_ok(), "the seek failed: {sought:?}");
+		assert!(
+			(left - 0.8).abs() < 0.05,
+			"{left:.3} s played after the seek"
+		);
+	}
+
+	/// An engine nobody but the test listens to, at `rate` Hz stereo, with a thread draining its
+	/// mixer as the device would: the engine, the samples pulled so far, and what stops the thread.
+	fn drained(rate: u32) -> (Engine, Arc<std::sync::atomic::AtomicU64>, impl FnOnce()) {
+		use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+
+		let (mix, mut mixed) = rodio::mixer::mixer(
+			std::num::NonZero::new(2).unwrap(),
+			std::num::NonZero::new(rate).unwrap(),
+		);
+		// Before the drain starts: a mixer with nothing in it ends at its first sample.
+		let engine = Engine::on(mix, String::new());
+		let (pulled, running) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(true)));
+		let drain = {
+			let (pulled, running) = (Arc::clone(&pulled), Arc::clone(&running));
+			std::thread::spawn(move || {
+				while running.load(Relaxed) {
+					mixed.next();
+					pulled.fetch_add(1, Relaxed);
+				}
+			})
+		};
+		let stop = move || {
+			running.store(false, Relaxed);
+			drain.join().expect("the drain");
+		};
+		(engine, pulled, stop)
 	}
 
 	/// A probe, for files the suite cannot ship: what the app learns about each file named in

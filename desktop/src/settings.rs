@@ -202,9 +202,9 @@ impl Settings {
 
 	/// Write the settings file, reporting a failure to stderr and carrying on.
 	///
-	/// `ponytail:` a plain write, not write-to-temp-then-rename. Losing the fader
-	/// positions to a crash during the write is not worth an atomic-replace dance; the
-	/// next run reads defaults, which is where the app started anyway.
+	/// Through a temporary file and a rename, which replaces the old file whole or not at all:
+	/// a write torn by a kill reads back as defaults, and that would take the queues and the
+	/// corrected tempos with it — a person's work, which nothing can work out again.
 	pub fn save(&self) {
 		let dir = paths::data_dir();
 		let path = dir.join(FILE);
@@ -217,7 +217,10 @@ impl Settings {
 			}
 		};
 
-		if let Err(error) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, text))
+		let temporary = path.with_extension("json.tmp");
+		if let Err(error) = std::fs::create_dir_all(&dir)
+			.and_then(|()| std::fs::write(&temporary, text))
+			.and_then(|()| std::fs::rename(&temporary, &path))
 		{
 			eprintln!("clecta: cannot write {}: {error}", path.display());
 		}

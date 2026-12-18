@@ -235,10 +235,10 @@ impl Deck {
 				engine.pause(id);
 				Ok(())
 			}
-			// `ponytail:` a stream that cannot seek fails to rewind. PLAN §7's fallback is to
-			// re-open and re-append the file; for now the transport still stops and the notice
-			// says the position stayed put.
-			(Some(engine), Event::Stop) => engine.stop(id),
+			(Some(engine), Event::Stop) => self
+				.track
+				.as_ref()
+				.map_or(Ok(()), |track| engine.stop(id, &track.path)),
 			_ => Ok(()),
 		};
 
@@ -274,10 +274,9 @@ impl Deck {
 		}
 
 		if let Some(engine) = engine
-			&& let Err(error) = engine.seek(id, to)
+			&& let Some(track) = &self.track
+			&& let Err(error) = engine.seek(id, to, &track.path)
 		{
-			// `ponytail:` a stream that cannot seek keeps its old position, the same failure
-			// Stop already has. PLAN §7's fallback — re-open and re-append — fixes both at once.
 			return Some(format!("{}: {error:#}", id.label()));
 		}
 

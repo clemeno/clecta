@@ -421,9 +421,9 @@ pub struct Clecta {
 	/// modifiers — so the only way to know whether a click is a plain one, a toggle or a range
 	/// is to have been listening.
 	///
-	/// `ponytail:` this can go stale if the app loses focus with a key held, since what arrives
-	/// then is a focus event rather than a release. winit sends `ModifiersChanged` on the way
-	/// back in, so the worst case is one click on the way back into the window.
+	/// A key still held when the window loses focus does not stay held here: winit 0.30 sends an
+	/// empty `ModifiersChanged` on the way out, on Windows (`lose_active_focus`) and on macOS
+	/// (`windowDidResignKey:`), and iced passes it on.
 	modifiers: Modifiers,
 	/// The scanning animation's step counter. A plain integer rather than a timestamp, so
 	/// nothing in `view` has to read the clock — the phase is whatever the last `Sweep`

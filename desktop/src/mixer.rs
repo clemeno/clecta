@@ -72,7 +72,7 @@ pub fn gains(fader1: f32, fader2: f32, crossfader: f32, curve: Curve) -> (f32, f
 /// its bottom inch on everything else. Cubing approximates a dB taper closely enough
 /// (fader 0.5 → -18 dB) in one operation, and fader 0 stays exactly silent.
 ///
-/// ponytail: cubic, not a true dB curve. Upgrade path is `10^((fader - 1) * 3)` for a
+/// `ponytail:` cubic, not a true dB curve. Upgrade path is `10^((fader - 1) * 3)` for a
 /// -60 dB..0 dB fader if the feel is wrong.
 fn taper(fader: f32) -> f32 {
 	let f = fader.clamp(0.0, 1.0);
