@@ -118,6 +118,15 @@ impl Drag {
 		self.release();
 	}
 
+	/// The pointer has left the window with a drag in flight (Q92): what it carries, handed
+	/// over to become a drag out, and everything cleared as on a release — the button will come
+	/// up in Explorer or the Finder, and this app will never hear it.
+	pub fn leave(&mut self) -> Option<Carried> {
+		self.edge = None;
+		self.hover = None;
+		self.carried.take()
+	}
+
 	/// Whether something is being aimed — an in-app drag, or files from outside hovering —
 	/// which is what makes the panels drop targets (PLAN §10, Q91).
 	pub fn is_aiming(&self) -> bool {
@@ -448,6 +457,25 @@ mod tests {
 			"released on an edge, the scrolling stops"
 		);
 		assert_eq!(drag.caret(CUE), None);
+	}
+
+	/// A drag that leaves the window hands what it carries to the drag out, and leaves nothing
+	/// behind: the release happens in another app, so nothing here would clear it (Q92).
+	#[test]
+	fn leaving_the_window_hands_the_drag_over_and_clears_everything() {
+		// Arrange: carrying a row, resting on a queue's edge over a row.
+		let mut drag = armed();
+		drag.over(DropTarget::Row(CUE, 0));
+		drag.edge(CUE, true, true);
+
+		// Act
+		let carried = drag.leave();
+
+		// Assert
+		assert_eq!(carried.map(|carried| carried.items.len()), Some(1));
+		assert!(!drag.is_aiming());
+		assert_eq!(drag.scrolling(), None);
+		assert!(drag.leave().is_none(), "a second exit carries nothing");
 	}
 
 	#[test]

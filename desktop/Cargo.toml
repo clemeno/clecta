@@ -35,6 +35,12 @@ opus-pure = "0.2.3"
 # no `cc` on either target — so the no-C-toolchain property (PLAN §11) survives it. SQLite
 # would not have: `libsqlite3-sys` compiles C, which is the one thing `deny.toml` bans.
 redb = "4.6.0"
+# Dragging rows out of the window to Explorer or the Finder (PLAN §10, Q92): iced cannot start
+# an OS drag, and this starts one from the window's raw handle — OLE `DoDragDrop` on Windows,
+# an `NSDraggingSession` on macOS. The crate Tauri's drag plugin is built on, MIT OR
+# Apache-2.0, pure Rust over `windows` and `objc2`; always in copy mode, so a drag out can
+# never move a track out of the library.
+drag = "2.2.0"
 # Native folder picker (PLAN §3). NSOpenPanel / Win32, same crate as cmote.
 rfd = "0.18.0"
 # Audio output, mixing and decoding (PLAN §7, §8). Wraps `cpal` for the device and its

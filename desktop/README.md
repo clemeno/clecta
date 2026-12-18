@@ -151,7 +151,7 @@ cargo build --release --target x86_64-apple-darwin
   comes back to the height you chose, because the height you asked for is remembered
   separately from the height that fits. It holds *still* while you drag, which took three
   goes — PLAN §6 tells that story, and it is the best one in the file (PLAN §6).
-- **Drag and drop, both ways in.** Drag a row from the files pane onto either player and
+- **Drag and drop, in and out.** Drag a row from the files pane onto either player and
   it loads *there* — the pointer is the app's the whole way, so the drag is truly aimed.
   Drag a file in from Finder / Explorer and it is aimed the same way: over a player, the
   **green ring** lights that player; over a queue, the caret shows the gap it will go in, and
@@ -162,7 +162,9 @@ cargo build --release --target x86_64-apple-darwin
   folder, and it is a batch like any other: the first plays and the rest go to the top of that
   player's cue, every track under a folder included at any depth, in the order the pane would
   list them. Files that are not media are left out, and the status bar says how many
-  (PLAN §10, Q90).
+  (PLAN §10, Q90). **And out:** carry rows past the window's edge, from the files pane or a
+  queue, and they become files for Explorer, the Finder or any app that takes a drop, always
+  as a copy, so a queue keeps its tracks (PLAN Q92).
 - **No audio device is survivable.** The app still browses, says so in the status bar,
   and offers **Reconnect audio** (PLAN §11). It also looks for a device by itself, once a
   second, while it has none. Unplug the interface mid-set and both players pause where they
@@ -323,7 +325,7 @@ cargo build --release
 |---|---|
 | `mixer.rs` | both curves at both ends and the centre, each curve's defining identity at the midpoint, the fader-at-zero invariant, clamping |
 | `deck.rs` | every edge of the transport state machine, including a seek — which leaves a playing player playing and a paused one paused, but turns a *stopped* one into a paused one, since stopped in this app means at the top of the track; then the same edges driven with no audio device at all, which is what the app does when an interface is unplugged: Pause keeping the playhead where the listener last heard it while Stop rewinds, the file running out and the Stop button agreeing about where the player ends up, a seek on a stopped player moving the position and the label together, and an empty player refusing every one of them including the seek. Plus: an unaimed load never interrupting a playing player while an idle one exists; and Unload putting everything but the fader back to the empty state — the fader being the mixer's, and the scanning flag going with the track because nothing else would stop the animation; and the rate slider remembered with or without a device, surviving an unload like the fader it is, with its 0% end pausing the device rather than moving the transport; and a load clearing the outgoing track's shape and starting the sweep, the track's own scan filling the strip and the readout's tempo, and a scan for a track replaced since dropped without a word while the newer one keeps sweeping, while a failed scan of the loaded track stops the sweep and says so |
-| `drag.rs` | the bookkeeping of a drag: a press on nothing carriable arming nothing, exactly one indicator — the caret in the hovered queue or the ring of the hovered player, never both — a leave reported after the next enter not wiping it, files from outside ringing the idle player over nothing and lighting the player or the gap they are over (PLAN Q91), the files of one OS drop landing together and the next drop being its own, a hover heard only while something is aimed and taken away when the files leave the window, a release over nothing being a plain click that still disarms, and a release on a queue edge stopping the scroll, a disarm stopping it too; and a drag whose queue was renumbered under it — a track handed over mid-drag — no longer counting as what was carried, so its release moves nothing (Q80) |
+| `drag.rs` | the bookkeeping of a drag: a press on nothing carriable arming nothing, exactly one indicator — the caret in the hovered queue or the ring of the hovered player, never both — a leave reported after the next enter not wiping it, files from outside ringing the idle player over nothing and lighting the player or the gap they are over (PLAN Q91), the files of one OS drop landing together and the next drop being its own, a hover heard only while something is aimed and taken away when the files leave the window, a drag leaving the window handing over what it carried and clearing everything behind it (Q92), a release over nothing being a plain click that still disarms, and a release on a queue edge stopping the scroll, a disarm stopping it too; and a drag whose queue was renumbered under it — a track handed over mid-drag — no longer counting as what was carried, so its release moves nothing (Q80) |
 | `select.rs` | what a press means — plain replaces, ⌘ toggles, Shift takes the range, and Shift wins when both are held — a range that is inclusive at both ends whichever way it was dragged, and only a plain press on a selected row deferring to its release; then the two-stage collapse that deferral feeds — press, release and timer firing the click exactly once, a press anywhere abandoning the pending stage and only that stage whichever side of the row's own message it lands on, a claimed click owing nothing at either stage, and a new press abandoning an older click's deferral by itself |
 | `browser.rs` | extension → kind, the natural-numeric sort, the hidden filter, a selection surviving (or not) a refresh — and the selection itself: each of the three click kinds, a shift-click adjusted by a second one, a range with no anchor falling back to a plain click, the selection coming back in **row order** however it was clicked, ⌘A meaning every row *on screen*, and a `.txt` that can be selected but is never handed to a player; then the ready marks — a refresh keeping the mark of a row it still lists and dropping the one it lost, a file worked out while the pane shows it getting one, a path the pane has never heard of not, and clearing the store clearing the column — and the playing time and tempo riding in the same map, a scanned file's seconds and beats coming back together, a scanned *silent* one coming back marked with neither, and a file nobody has scanned told apart from both |
 | `tree.rs` | expand asks for a re-list, reveal asks only for what was never listed, collapse keeps its cache, `None` ≠ `Some(vec![])`, and the folders it watches are exactly the open ones it shows — an open folder under a closed one is not among them |
@@ -419,6 +421,11 @@ marked *confirmed* was confirmed by eye, and the defect was audible only.
   the idle player's ring should follow the pointer, with the rows lit where the pointer is
   and not offset vertically, and a Retina screen should not halve or double where they light
   (PLAN Q91).
+- **Dragging out, on either system.** *Not checked yet.* Carry a files-pane row, then a queue
+  row, out of the window onto the desktop or a folder: a copy of the file should appear there
+  and the queue should keep its row. Hold the drag a moment past the edge first: on Windows the
+  window stops redrawing until the drop (PLAN Q92). Bring one back into a queue: it lands as a
+  drop from outside, a copy.
 - **The four queue drags, and the scroll edges.** *Not checked yet.* The arithmetic of a
   reorder is tested exhaustively, and so are the bookkeeping's rules since `drag.rs` (Q75) —
   but not the events the panels send it, and that is the half that has always broken here:

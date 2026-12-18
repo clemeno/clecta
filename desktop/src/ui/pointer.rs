@@ -41,14 +41,16 @@ pub struct Watched<'a, Message, Renderer> {
 	content: Element<'a, Message, Theme, Renderer>,
 	pressed: Box<dyn Fn(Point) -> Message + 'a>,
 	dropped: Box<dyn Fn(PathBuf) -> Message + 'a>,
+	left: Box<dyn Fn() -> Message + 'a>,
 }
 
-/// What the widget remembers between events: whether files from outside are hovering, and
-/// where the OS last said the pointer was.
+/// What the widget remembers between events: whether files from outside are hovering, where
+/// the OS last said the pointer was, and whether the pointer is outside the window.
 #[derive(Debug, Default)]
 struct State {
 	files: bool,
 	at: Option<Point>,
+	outside: bool,
 }
 
 impl State {
@@ -62,8 +64,10 @@ impl State {
 	}
 }
 
-/// Wrap `content` so that every right press in it publishes where the pointer was, and every
-/// file dropped on it from outside is published once what it landed on has been told.
+/// Wrap `content` so that every right press in it publishes where the pointer was, every
+/// file dropped on it from outside is published once what it landed on has been told, and
+/// the pointer leaving the window is published once per exit — which is where an in-app drag
+/// becomes a drag out (Q92).
 ///
 /// One instance, at the root: a wrapper per row would be four hundred widgets to answer a
 /// question one can answer, and the root sees every press in the window anyway.
@@ -71,6 +75,7 @@ pub fn watch<'a, Message, Renderer>(
 	content: impl Into<Element<'a, Message, Theme, Renderer>>,
 	pressed: impl Fn(Point) -> Message + 'a,
 	dropped: impl Fn(PathBuf) -> Message + 'a,
+	left: impl Fn() -> Message + 'a,
 ) -> Element<'a, Message, Theme, Renderer>
 where
 	Message: 'a,
@@ -80,6 +85,7 @@ where
 		content: content.into(),
 		pressed: Box::new(pressed),
 		dropped: Box::new(dropped),
+		left: Box::new(left),
 	})
 }
 
@@ -144,6 +150,23 @@ where
 			Event::Window(window::Event::FileHovered(_)) => state.files = true,
 			Event::Window(window::Event::FilesHoveredLeft) => *state = State::default(),
 			_ => {}
+		}
+		// Leaving the window, once per exit. winit says `CursorLeft` on Windows even with the
+		// button held, and a held drag keeps sending moves from outside the window, so either
+		// will do; the viewport is the window, which the content's own bounds may not be.
+		let outside = match event {
+			Event::Mouse(mouse::Event::CursorLeft) => Some(true),
+			Event::Mouse(mouse::Event::CursorEntered) => Some(false),
+			Event::Mouse(mouse::Event::CursorMoved { position }) => {
+				Some(!viewport.contains(*position))
+			}
+			_ => None,
+		};
+		if let Some(outside) = outside {
+			if outside && !state.outside {
+				shell.publish((self.left)());
+			}
+			state.outside = outside;
 		}
 		if state.files {
 			if let Some(at) = os_cursor() {

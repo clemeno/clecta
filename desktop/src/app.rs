@@ -383,6 +383,8 @@ pub enum Message {
 	CollapseDue,
 	/// Any button went down, wherever it is. Only job: abandon a pending collapse (Q53).
 	PressedAnywhere,
+	/// The pointer has left the window. With a drag in flight, it becomes a drag out (Q92).
+	PointerLeft,
 }
 
 pub struct Clecta {
@@ -1572,6 +1574,16 @@ impl Clecta {
 			// lives (Q58).
 			Message::PressedAnywhere => self.collapse.pressed_anywhere(),
 
+			// A drag carried out of the window (Q92): the same files, handed to the OS as a
+			// copy, so Explorer or the Finder can take them. Nothing leaves a queue — the drop
+			// happens in another app, and this one is never told whether it did.
+			Message::PointerLeft => {
+				if let Some(carried) = self.drag.leave() {
+					self.collapse.cancel();
+					return drag_out(carried.items.into_iter().map(|item| item.path).collect());
+				}
+			}
+
 			Message::CloseRequested => {
 				self.settings().save();
 				// Unconditional, and it has to be: `exit_on_close_request(false)` means
@@ -2427,6 +2439,7 @@ impl Clecta {
 				.padding(WINDOW_PADDING),
 			Message::PointerPressed,
 			Message::FileDropped,
+			|| Message::PointerLeft,
 		);
 
 		// The one place anything is drawn over the window (PLAN §14d), and the window goes
@@ -2802,6 +2815,47 @@ fn open_engine(generation: u32) -> anyhow::Result<(Engine, Task<Message>)> {
 		Err(_) => Task::none(),
 	});
 	Ok((engine, watching))
+}
+
+/// The picture under the pointer while files are dragged out: a 48 px tile with a note on it.
+/// The macOS session needs one, and a broken one would panic inside the `drag` crate.
+const DRAG_IMAGE: &[u8] = include_bytes!("../assets/drag.png");
+
+/// Hand `paths` to the OS as a drag of files, from the window the pointer just left (Q92).
+///
+/// `drag` starts it from the window's raw handle, which iced lends inside `window::run` alone,
+/// the same door `ask` uses for a dialog. **Copy, always**: Explorer's default for a file
+/// dropped on the same drive is a *move*, and a drag out must never take a track out of the
+/// library. On Windows `DoDragDrop` holds the GUI thread until the drop, as a window being
+/// resized does, so the window stops drawing for the length of the drag; the sound goes on,
+/// on its own thread.
+fn drag_out(paths: Vec<PathBuf>) -> Task<Message> {
+	window::oldest()
+		.and_then(move |id| {
+			let paths = paths.clone();
+			window::run(id, move |window| {
+				let started = window
+					.window_handle()
+					.map_err(|error| error.to_string())
+					.and_then(|handle| {
+						drag::start_drag(
+							&handle,
+							drag::DragItem::Files(paths),
+							drag::Image::Raw(DRAG_IMAGE.to_vec()),
+							|_, _| {},
+							drag::Options {
+								mode: drag::DragMode::Copy,
+								..drag::Options::default()
+							},
+						)
+						.map_err(|error| error.to_string())
+					});
+				if let Err(error) = started {
+					eprintln!("clecta: cannot drag out: {error}");
+				}
+			})
+		})
+		.discard()
 }
 
 /// One watcher over `folders`, sending `touched` for every change in any of them.
