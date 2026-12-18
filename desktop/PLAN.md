@@ -1558,11 +1558,14 @@ with no window and no audio device (§12).
 
 Everything else about the drop is shared, and is decided:
 
-- **One file.** A multi-file drop takes the first and says so in the notice line; there
-  are two players and no queue, so "load them all" has no meaning yet.
-- **A folder dropped is declined** with a notice, not silently ignored.
-- **A non-media file dropped is declined** by extension first, then by whatever
-  `Decoder::build()` actually says (§3).
+- **One file** was the rule while there were two players and no queue. Since Q90 a
+  multi-file drop is a batch like any other (§9a): the first plays, the rest go to the top
+  of the player's cue.
+- **A folder dropped is walked** (Q90), with `fsio::media_in` running the scan's own
+  `media_tree` (§11b) off the GUI thread, so a folder of albums is a batch of every track
+  in it.
+- **A non-media file dropped is left out** by extension, and counted in the notice, then
+  refused by whatever `Decoder::build()` actually says (§3).
 - **The drop ring is green**, distinct from a focus ring, and it lights on **exactly one**
   player: the one under the cursor for an in-app drag, the one `os_drop_target` names for
   an OS drag. A ring on both would promise aiming the app cannot deliver — cmote's ring is
@@ -1594,10 +1597,9 @@ Everything else about the drop is shared, and is decided:
   the first drop *takes* the hover flag and every later file in the burst sees it already
   false. Verified against both backends — macOS `performDragOperation:` and Windows
   `IDropTarget::Drop` each emit only `DroppedFile`, neither cancels the hover first.
-- **`drop_outcome` is not free of the filesystem, and cannot be.** `is_dir` is the only
-  way to tell a dropped folder from an extensionless file. It is free of `self`, which is
-  what the testability actually rests on; the folder case is tested against
-  `CARGO_MANIFEST_DIR`, a directory that is certain to exist, so no fixture is created.
+  The *end* of a burst has no event either. Since Q90 a 50 ms settle timer marks it: the
+  timer exists only while a drop is gathering, and its first tick comes long after the
+  last file of a burst winit sent from one call.
 
 ### What the queues did to this section
 
@@ -2562,8 +2564,8 @@ path, so `/ponytail-debt` can harvest them later.
   a power of two — a 3/4 heard as 4/4 is ×1.333, which two buttons cannot reach.
 - **Headphone cue / pre-listen.** Needs a *second* output device and a second mixer —
   the point at which the "one shared stream" decision in §4 has to be revisited.
-- **Recursive / multi-file drops**, and drag-*out* to the desktop (iced cannot originate
-  an OS drag at all — cmote §29 there).
+- **Drag-*out* to the desktop** (iced cannot originate an OS drag at all — cmote §29
+  there). Multi-file and folder drops came off this list in Q90.
 - **Positional OS drops** — blocked upstream in winit, not in clecta (§10). If winit ever
   surfaces `draggingLocation` / `IDropTarget`'s `pt`, `os_drop_target` demotes to the
   fallback for "released somewhere that is not a player" and the aiming starts working
@@ -3418,6 +3420,7 @@ decided.
 | Q87 | Whether `settings.json` is written in place | **No — a temporary file and a rename, which revisits §11's plain write.** The plain write was justified by what it risked, a crash losing the fader positions. The file has since taken on the three queues and the hand-corrected tempos, and a torn file reads back as defaults, so a kill during the write now costs work that nothing can redo. The fix is `std::fs::rename`, which replaces the target on both targets. No `fsync`: the gap being closed is the process dying, not the machine | §11, §14d |
 | Q88 | Whether the tree watches the folders it shows | **Yes — every open folder that is itself shown, on one watcher keyed on the set; the user asked for it (2026-12-18).** §9 priced this as one watcher per expanded folder. That was wrong: one `notify` watcher takes as many paths as it is given, so the cost is rebuilding one watcher whenever a folder opens or closes. `watch` became `watch_folders(folders, message)`, with the pane and the tree as two thin callers, and the tree has its own `tree_stale` flag and settle timer, which re-list every open folder. Reading which folder an event names was turned down for the pane's reason: a dropped event would then mean a missed folder, and re-listing a handful of folders costs nothing. A folder open inside a closed one is not watched, because nothing of it is drawn. One known cost on Windows: a watched folder's open handle stops its ancestors being renamed, as the pane's own watcher already did for one folder | §9, §14 |
 | Q89 | What the app does when its audio device goes | **Pauses both players where they stand, looks for a device once a second, and puts both tracks back at those places, still paused; the user asked for recovery (2026-12-18), and the pause is the convention a phone keeps when headphones come out.** cpal 0.18 already follows the system's default device on both targets. A stream opened on the default plays on through a replacement, and says only `DeviceChanged`. So headphones out with speakers still there is not a loss at all. What is left is a device gone with nothing to replace it, or a stream invalidated. `Engine::new` takes a `lost` callback, and the stream's error callback calls it once for exactly those kinds (`is_fatal`), so the app hears about it through a one-shot channel a `Task` awaits. No timer polls a flag. The answer carries the engine's generation, so a late word about an engine already replaced is ignored. On the loss, the engine is dropped and a playing player is moved to Paused, so the model keeps its position. While there is no engine, a one-second `ReconnectDue` tries again, silently, and the button does the same out loud. The reconnect re-loads each track into the audio alone (`Deck::reopened`) and seeks it to the model's position, where the old reconnect re-ran the whole load and came back at 0. Resuming by itself was turned down: the sound would come back out of whatever the OS now calls the default, mid-set, at full fader | §11, §14, §7 |
+| Q90 | What a drop from outside of several files, or of a folder, does | **The same as five rows dragged out of the files pane: a batch. The user asked for it (2026-12-18).** §10's "one file" was written when there were two players and no queue. Q9a's `load_batch` has answered "load these five" since then, so the drop now lands through the same door. An in-app release and an OS drop share `land(target, carried)`, pulled out of the release arm. The drop's files are gathered in `Drag` (`file_dropped`), because winit sends one event per file and nothing after the last. A 50 ms settle timer, alive only while a drop is gathering, takes the lot. `fsio::media_in` then runs off the GUI thread: each dropped folder through `media_tree`, the walk `Prepare folder` already trusts, and non-media counted for the notice. The whole list is sorted the pane's way, because Explorer sends the file under the pointer first, and an album dragged by its fifth track would otherwise start there. It is also deduplicated, for a folder dropped with a file from inside it. `drop_outcome`, the per-file policy that declined folders and every file after the first, is gone with its four tests | §10, §9a, §11b, §14 |
 
 Nothing is open. Q5 and Q6 were the two the plan deliberately left for a compiler to
 answer; both were settled by a throwaway spike, which is now deleted — what it proved

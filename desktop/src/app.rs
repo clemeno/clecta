@@ -29,7 +29,7 @@ use notify::{RecursiveMode, Watcher};
 use crate::audio::Engine;
 use crate::browser::{self, Browser, Entry};
 use crate::cache::{self, Cache, Ready};
-use crate::deck::{self, Deck, DeckId, DropOutcome};
+use crate::deck::{self, Deck, DeckId};
 use crate::drag::{Carried, Drag, DropTarget, Zone};
 use crate::focus::Focus;
 use crate::known::{Facts, Known};
@@ -76,6 +76,11 @@ const WATCH_SETTLE: Duration = Duration::from_millis(500);
 /// that is not there fails at once, so the cost of a second is nothing, and a device plugged
 /// back in is playing again before anyone reaches for the button.
 const RECONNECT_EVERY: Duration = Duration::from_secs(1);
+
+/// How long after a dropped file the drop counts as over (Q90). winit sends every file of a
+/// drop from one call, so they arrive together; the timer is born with the first, and its
+/// first tick is this long after.
+const DROP_SETTLE: Duration = Duration::from_millis(50);
 
 /// How a queue scrolls itself while a drag hovers one of its edges (PLAN §7a).
 ///
@@ -362,6 +367,11 @@ pub enum Message {
 	FilesHovered(bool),
 	/// One file of an OS drop. A multi-file drop arrives as one of these per file.
 	FileDropped(PathBuf),
+	/// An OS drop's files have stopped arriving (Q90): land the lot.
+	DropSettled,
+	/// What an OS drop holds to play, folders walked: where it lands — `None` for the idle
+	/// player — the media in play order, and how many dropped files were not media.
+	DropFound(Option<DropTarget>, Vec<PathBuf>, usize),
 	/// During an in-app drag, the pointer entered somewhere a release could land.
 	DragOver(DropTarget),
 	/// …and left a panel it could have landed in. Coarser than `DragOver` on purpose — see
@@ -795,6 +805,14 @@ impl Clecta {
 			Subscription::none()
 		};
 
+		// The end of an OS drop, which winit never says: a drop is one event per file, sent
+		// together, so a short quiet after the last one is the end of it (Q90).
+		let dropping = if self.drag.is_dropping() {
+			time::every(DROP_SETTLE).map(|_| Message::DropSettled)
+		} else {
+			Subscription::none()
+		};
+
 		// Looking for an audio device, only while there is none (Q89).
 		let retry = if self.engine.is_none() {
 			time::every(RECONNECT_EVERY).map(|_| Message::ReconnectDue)
@@ -842,6 +860,7 @@ impl Clecta {
 			tree_watcher,
 			tree_settle,
 			retry,
+			dropping,
 			scrolling,
 			collapse,
 			keyboard(),
@@ -1460,20 +1479,41 @@ impl Clecta {
 
 			Message::FilesHovered(hovering) => self.drag.files_hovered(hovering),
 
-			Message::FileDropped(path) => {
-				// Only the *first* file of the drop counts (PLAN §10); `files_dropped` says
-				// which one that is.
-				let first = self.drag.files_dropped();
-				let target = deck::idle_target(&self.decks[0], &self.decks[1]);
-				// The policy itself is deck.rs's (`drop_outcome`, PLAN §10); this arm only
-				// carries its answer, which is why it no longer goes through a forwarder.
-				return match deck::drop_outcome(path, first) {
-					DropOutcome::Load(path) => self.load(target, path),
-					DropOutcome::Decline(reason) => {
-						self.notice = reason;
-						Task::none()
-					}
-				};
+			// One file of a drop from outside, gathered until the burst stops (Q90).
+			Message::FileDropped(path) => self.drag.file_dropped(path),
+
+			// The drop's files have stopped coming. What it holds to play is worked out off the
+			// GUI thread, since a dropped folder is a walk (PLAN §11b) and a big one takes a
+			// second.
+			Message::DropSettled => {
+				if let Some((target, dropped)) = self.drag.take_drop() {
+					return off_thread(
+						move || fsio::media_in(dropped),
+						move |found| {
+							let (media, skipped) = found.unwrap_or_default();
+							Message::DropFound(target, media, skipped)
+						},
+					);
+				}
+			}
+
+			Message::DropFound(target, media, skipped) => {
+				if media.is_empty() {
+					self.notice = "nothing in the drop is a media file".to_string();
+					return Task::none();
+				}
+				// Released over no player and no queue: the idle player, as a drop that
+				// carried no position always went to (PLAN §10).
+				let target = target.unwrap_or_else(|| {
+					DropTarget::Player(deck::idle_target(&self.decks[0], &self.decks[1]))
+				});
+				// From outside, so nothing leaves a queue: a copy, as from the files pane.
+				let items = media.into_iter().map(queue::Item::new).collect();
+				let landing = self.land(target, Carried { items, from: None });
+				if skipped > 0 {
+					self.notice = format!("{} — {skipped} not media, left out", self.notice);
+				}
+				return landing;
 			}
 
 			Message::DragOver(target) => self.drag.over(target),
@@ -1494,26 +1534,11 @@ impl Clecta {
 						self.notice =
 							"the queue changed during the drag — nothing was moved".to_string();
 					}
-					// Onto a player: the first plays now, jumping whatever queue it came from,
-					// and the rest go to the top of that player's cue (PLAN §9a) — so rows
-					// dragged out of a queue leave the queue, exactly as they would have if the
-					// queue had handed them over itself (PLAN §7a).
-					Some((DropTarget::Player(id), carried)) => {
+					Some((target, carried)) => {
 						// A drag that lands takes the collapse with it: releasing a carried
 						// selection must not also narrow it (Q50).
 						self.collapse.cancel();
-						let paths = carried.items.into_iter().map(|item| item.path).collect();
-						return self.load_batch(id, paths, |queues| match carried.from {
-							Some((queue, rows)) => {
-								queues.get_mut(queue).take_rows(&rows);
-								true
-							}
-							None => false,
-						});
-					}
-					Some((DropTarget::Row(queue, index), carried)) => {
-						self.collapse.cancel();
-						return self.edit(Edit::Drop(queue, index, carried), None);
+						return self.land(target, carried);
 					}
 					// A drag that landed on nothing is a plain click, and so is the release of
 					// a press that armed none — on an already-selected row that is not media,
@@ -1794,6 +1819,29 @@ impl Clecta {
 		}
 
 		loading
+	}
+
+	/// Put what a drag carried where it landed — an in-app drag on its release, a drop from
+	/// outside once its files have stopped coming (PLAN §10, Q90).
+	///
+	/// Onto a player: the first plays now, jumping whatever queue it came from, and the rest go
+	/// to the top of that player's cue (PLAN §9a) — so rows dragged out of a queue leave the
+	/// queue, exactly as they would have if the queue had handed them over itself (PLAN §7a).
+	/// Onto a row: in above it, as one edit.
+	fn land(&mut self, target: DropTarget, carried: Carried) -> Task<Message> {
+		match target {
+			DropTarget::Player(id) => {
+				let paths = carried.items.into_iter().map(|item| item.path).collect();
+				self.load_batch(id, paths, |queues| match carried.from {
+					Some((queue, rows)) => {
+						queues.get_mut(queue).take_rows(&rows);
+						true
+					}
+					None => false,
+				})
+			}
+			DropTarget::Row(queue, index) => self.edit(Edit::Drop(queue, index, carried), None),
+		}
 	}
 
 	/// Give a player a batch of tracks: **the first plays, the rest go to the top of its cue**

@@ -106,6 +106,31 @@ pub fn media_tree(root: &Path) -> Result<Vec<PathBuf>, String> {
 	Ok(found)
 }
 
+/// What a drop from outside holds to play (PLAN §10, Q90): each dropped media file, and every
+/// media file under each dropped folder, in the order the pane would list them — and how many
+/// dropped files were not media, so the notice can say what was left out.
+///
+/// Sorted whole, rather than kept in the order the OS sent: Explorer sends the file under the
+/// pointer first, so an album dragged by its fifth track would play from the fifth. A folder
+/// that cannot be read adds nothing, like a locked subfolder in a walk.
+pub fn media_in(dropped: Vec<PathBuf>) -> (Vec<PathBuf>, usize) {
+	let mut media = Vec::new();
+	let mut skipped = 0;
+	for path in dropped {
+		if path.is_dir() {
+			media.extend(media_tree(&path).unwrap_or_default());
+		} else if crate::browser::kind_of(&path).is_media() {
+			media.push(path);
+		} else {
+			skipped += 1;
+		}
+	}
+	media.sort_by(|a, b| crate::browser::natural_cmp(&a.to_string_lossy(), &b.to_string_lossy()));
+	// A folder dropped with a file from inside it would otherwise play that file twice.
+	media.dedup();
+	(media, skipped)
+}
+
 /// One folder's entries, and everything under whichever of them are folders.
 fn collect(entries: impl Iterator<Item = std::fs::DirEntry>, found: &mut Vec<PathBuf>) {
 	for item in entries {
@@ -186,5 +211,39 @@ mod tests {
 		assert!(media_tree(&root.join("nowhere")).is_err());
 
 		let _ = std::fs::remove_dir_all(&root);
+	}
+
+	#[test]
+	fn a_drop_plays_its_files_and_everything_under_its_folders_in_order() {
+		// Arrange: a folder of two tracks and a sleeve, a loose track, and a text file.
+		let root = std::env::temp_dir().join("clecta-drop-test");
+		let _ = std::fs::remove_dir_all(&root);
+		let album = root.join("album");
+		std::fs::create_dir_all(&album).expect("making the test tree");
+		for (folder, name) in [
+			(&album, "10-tenth.flac"),
+			(&album, "02-second.flac"),
+			(&album, "sleeve.jpg"),
+			(&root, "loose.mp3"),
+			(&root, "notes.txt"),
+		] {
+			std::fs::write(folder.join(name), b"x").expect("writing a fixture");
+		}
+
+		// Act: dropped in the order Explorer might send them, the album's own second track
+		// among them.
+		let (media, skipped) = media_in(vec![
+			root.join("loose.mp3"),
+			root.join("notes.txt"),
+			album.join("02-second.flac"),
+			album.clone(),
+		]);
+		let _ = std::fs::remove_dir_all(&root);
+
+		// Assert: the album in track order with its second track once, then the loose track;
+		// the sleeve inside the folder ignored, the text file dropped by hand counted.
+		let names: Vec<String> = media.iter().map(|path| name_of(path)).collect();
+		assert_eq!(names, ["02-second.flac", "10-tenth.flac", "loose.mp3"]);
+		assert_eq!(skipped, 1);
 	}
 }

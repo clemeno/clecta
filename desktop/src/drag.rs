@@ -11,6 +11,7 @@
 use crate::deck::DeckId;
 use crate::queue::Item;
 use crate::queues::{QueueId, Queues};
+use std::path::PathBuf;
 
 /// Where a release would put what is being dragged (PLAN §10, §7a).
 ///
@@ -96,6 +97,8 @@ pub struct Drag {
 	/// The queue whose edge a drag is resting on, and whether it is the top one. `None` at
 	/// rest, which is what gates the timer that does the scrolling.
 	edge: Option<(QueueId, bool)>,
+	/// An OS drop whose files are still arriving: where it lands, and the files so far.
+	dropping: Option<(Option<DropTarget>, Vec<PathBuf>)>,
 }
 
 impl Drag {
@@ -153,17 +156,37 @@ impl Drag {
 		self.files = hovering;
 	}
 
-	/// One file of an OS drop has arrived: whether it is the *first* of its burst, which is
-	/// the one that counts (PLAN §10). Taking the flag is what makes every later file of the
-	/// same drop answer `false`.
+	/// One file of an OS drop has arrived (PLAN §10, Q90). winit sends a drop as one event per
+	/// file with nothing after the last, so the files are gathered here and the app lands the
+	/// lot once they stop coming (`take_drop`). The first of a burst takes the hover flag and
+	/// fixes where the drop lands — what the pointer is over, or `None` for the idle player —
+	/// and every later file of it joins.
 	///
 	/// `ponytail:` this leans on the hover arriving before the drop, which is the only burst
 	/// boundary the event stream has. True on macOS and Windows (checked in winit's
 	/// `performDragOperation:` and `IDropTarget::Drop`, neither of which cancels the hover
-	/// first). A platform that skipped the hover would decline the drop with a notice, not
-	/// swallow it.
-	pub fn files_dropped(&mut self) -> bool {
-		std::mem::take(&mut self.files)
+	/// first). A platform that skipped the hover would land every file as one drop until the
+	/// burst was taken, which is still the right answer for one drop.
+	pub fn file_dropped(&mut self, path: PathBuf) {
+		let first = std::mem::take(&mut self.files);
+		match &mut self.dropping {
+			Some((_, paths)) if !first => paths.push(path),
+			_ => {
+				self.edge = None;
+				self.dropping = Some((self.hover.take(), vec![path]));
+			}
+		}
+	}
+
+	/// Whether an OS drop is still arriving, which is what keeps its settle timer alive.
+	pub fn is_dropping(&self) -> bool {
+		self.dropping.is_some()
+	}
+
+	/// The OS drop gathered so far, now that its files have stopped coming: where it lands —
+	/// `None` for the idle player — and what was dropped, as dropped.
+	pub fn take_drop(&mut self) -> Option<(Option<DropTarget>, Vec<PathBuf>)> {
+		self.dropping.take()
 	}
 
 	/// The player a release would land on right now, given the one an unaimed load would pick.
@@ -317,19 +340,30 @@ mod tests {
 	}
 
 	#[test]
-	fn only_the_first_file_of_an_os_drop_counts() {
+	fn the_files_of_one_os_drop_land_together_and_the_next_drop_is_its_own() {
 		// Arrange
 		let mut drag = Drag::default();
 		drag.files_hovered(true);
 
-		// Act
-		let first = drag.files_dropped();
-		let second = drag.files_dropped();
-
-		// Assert
-		assert!(first);
-		assert!(!second);
+		// Act: one drop of two files, taken; then another drop of one.
+		drag.file_dropped(PathBuf::from("/m/a.mp3"));
+		drag.file_dropped(PathBuf::from("/m/b.mp3"));
 		assert_eq!(drag.ring(DeckId::One), None, "the ring goes with the drop");
+		let first = drag.take_drop();
+		drag.files_hovered(true);
+		drag.file_dropped(PathBuf::from("/m/c.mp3"));
+		let second = drag.take_drop();
+
+		// Assert: two drops, each whole, neither aimed — so both go to the idle player.
+		assert_eq!(
+			first,
+			Some((
+				None,
+				vec![PathBuf::from("/m/a.mp3"), PathBuf::from("/m/b.mp3")]
+			))
+		);
+		assert_eq!(second, Some((None, vec![PathBuf::from("/m/c.mp3")])));
+		assert!(!drag.is_dropping());
 	}
 
 	#[test]
