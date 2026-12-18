@@ -1722,8 +1722,10 @@ aesthetic: it is the requirement.
   `--target x86_64-apple-darwin` (the Xcode CLT SDK carries both slices; Rosetta 2 only to
   *run* it locally). Same split CI uses.
 - **Audio device changes are a real failure mode.** Unplugging the interface mid-set
-  kills the cpal stream. v1 surfaces it as a notice line and a **Reconnect audio**
-  button rather than pretending; auto-recovery is §14.
+  kills the cpal stream. v1 surfaced it as a notice line and a **Reconnect audio**
+  button. Since Q89 the app recovers by itself: the stream's error callback reports the
+  loss, both players pause in place, and a one-second retry re-opens a device and puts both
+  tracks back where they were. The button stays as the door that does not wait.
 
 ---
 
@@ -2566,7 +2568,6 @@ path, so `/ponytail-debt` can harvest them later.
   surfaces `draggingLocation` / `IDropTarget`'s `pt`, `os_drop_target` demotes to the
   fallback for "released somewhere that is not a player" and the aiming starts working
   with no other change.
-- **Auto-recovery from a device change**, rather than the notice line in §11.
 
 ---
 
@@ -3416,6 +3417,7 @@ decided.
 | Q86 | Why Stop and a scrub back did nothing to the sound of some WebMs | **A seek back that lands past the packet in hand now fails, and the engine re-opens the file and seeks forward from its start — §7's fallback, written down from the start and never reached.** The `ponytail:` notes on Stop and on seeking said a stream that cannot seek would fail loudly and keep its position. A sweep of those notes tested it, and the failure was silent. symphonia's Matroska reader, with no cues, only reads forward. Asked for a place behind it, it answers with the next packet it holds and reports a successful seek. So the playhead went back and the sound did not. The vendored decoder now treats that answer as the `ForwardOnly` the reader never gave, which is the same error upstream returns when a reader does say so. `Engine::seek` and `stop` catch that one error, and only that one: they re-load the file, seek forward, and resume playing if the player was playing. Every other failure comes back as before, with the player untouched, so the model still never claims a move the audio did not make. Pinned on the real engine with a drained mixer: 0.6 s into a one-second cueless WebM, a seek to 0.2 s leaves 0.8 s to play, not 0.4 | §7, §14b, Q72 |
 | Q87 | Whether `settings.json` is written in place | **No — a temporary file and a rename, which revisits §11's plain write.** The plain write was justified by what it risked, a crash losing the fader positions. The file has since taken on the three queues and the hand-corrected tempos, and a torn file reads back as defaults, so a kill during the write now costs work that nothing can redo. The fix is `std::fs::rename`, which replaces the target on both targets. No `fsync`: the gap being closed is the process dying, not the machine | §11, §14d |
 | Q88 | Whether the tree watches the folders it shows | **Yes — every open folder that is itself shown, on one watcher keyed on the set; the user asked for it (2026-12-18).** §9 priced this as one watcher per expanded folder. That was wrong: one `notify` watcher takes as many paths as it is given, so the cost is rebuilding one watcher whenever a folder opens or closes. `watch` became `watch_folders(folders, message)`, with the pane and the tree as two thin callers, and the tree has its own `tree_stale` flag and settle timer, which re-list every open folder. Reading which folder an event names was turned down for the pane's reason: a dropped event would then mean a missed folder, and re-listing a handful of folders costs nothing. A folder open inside a closed one is not watched, because nothing of it is drawn. One known cost on Windows: a watched folder's open handle stops its ancestors being renamed, as the pane's own watcher already did for one folder | §9, §14 |
+| Q89 | What the app does when its audio device goes | **Pauses both players where they stand, looks for a device once a second, and puts both tracks back at those places, still paused; the user asked for recovery (2026-12-18), and the pause is the convention a phone keeps when headphones come out.** cpal 0.18 already follows the system's default device on both targets. A stream opened on the default plays on through a replacement, and says only `DeviceChanged`. So headphones out with speakers still there is not a loss at all. What is left is a device gone with nothing to replace it, or a stream invalidated. `Engine::new` takes a `lost` callback, and the stream's error callback calls it once for exactly those kinds (`is_fatal`), so the app hears about it through a one-shot channel a `Task` awaits. No timer polls a flag. The answer carries the engine's generation, so a late word about an engine already replaced is ignored. On the loss, the engine is dropped and a playing player is moved to Paused, so the model keeps its position. While there is no engine, a one-second `ReconnectDue` tries again, silently, and the button does the same out loud. The reconnect re-loads each track into the audio alone (`Deck::reopened`) and seeks it to the model's position, where the old reconnect re-ran the whole load and came back at 0. Resuming by itself was turned down: the sound would come back out of whatever the OS now calls the default, mid-set, at full fader | §11, §14, §7 |
 
 Nothing is open. Q5 and Q6 were the two the plan deliberately left for a compiler to
 answer; both were settled by a throwaway spike, which is now deleted — what it proved

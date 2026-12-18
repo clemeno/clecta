@@ -159,7 +159,11 @@ cargo build --release --target x86_64-apple-darwin
   file, and the second file of a multi-file drop are each declined in the status bar
   rather than ignored (PLAN §10).
 - **No audio device is survivable.** The app still browses, says so in the status bar,
-  and offers **Reconnect audio** (PLAN §11).
+  and offers **Reconnect audio** (PLAN §11). It also looks for a device by itself, once a
+  second, while it has none. Unplug the interface mid-set and both players pause where they
+  are; plug it back in and both tracks are back at those places, paused, within a second.
+  Pulling headphones out while speakers remain is not a loss at all: the sound follows the
+  system's default device and plays on (PLAN Q89).
 - **It is portable.** Both faders, both rate sliders with their MT/KL switches, the crossfader,
   the curve, the folder, the window size,
   the players' height and the three queues come back next launch, from **`clecta-data/settings.json` beside the executable** —

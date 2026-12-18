@@ -13,11 +13,13 @@
 use anyhow::{Context, Result};
 use rodio::mixer::{Mixer, MixerSource};
 use rodio::source::LimitSettings;
-use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Source};
+use rodio::{
+	CpalError, CpalErrorKind, Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Source,
+};
 use std::cell::{Ref, RefCell};
 use std::fs::File;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::deck::DeckId;
@@ -44,9 +46,33 @@ impl Engine {
 	///
 	/// Fails when there is no usable device, which is a state the app has to survive
 	/// rather than crash on — an interface can be unplugged (PLAN §11).
-	pub fn new() -> Result<Self> {
-		let mut sink =
-			DeviceSinkBuilder::open_default_sink().context("no usable audio output device")?;
+	///
+	/// `lost` is called once, from the audio thread, if the stream dies for good: the device
+	/// gone with nothing to replace it, or the stream invalidated (PLAN §11, Q89). A default
+	/// device that is *replaced* — headphones out, speakers still there — is not that: cpal
+	/// follows the default and the stream plays on, so nothing is called.
+	pub fn new(lost: impl FnOnce() + Send + 'static) -> Result<Self> {
+		let lost = Arc::new(Mutex::new(Some(lost)));
+		let on_error = move |error: CpalError| {
+			if is_fatal(error.kind()) {
+				if let Some(lost) = lost.lock().ok().and_then(|mut lost| lost.take()) {
+					lost();
+				}
+			} else {
+				eprintln!("clecta: audio stream: {error}");
+			}
+		};
+		// `ponytail:` rodio's walk over the other devices, for a default that will not open,
+		// takes no error callback; a sink it opens cannot report its loss, and the Reconnect
+		// button is then the way back, as it was before Q89.
+		let mut sink = DeviceSinkBuilder::from_default_device()
+			.and_then(|builder| {
+				builder
+					.with_error_callback(on_error)
+					.open_sink_or_fallback()
+			})
+			.or_else(|_| DeviceSinkBuilder::open_default_sink())
+			.context("no usable audio output device")?;
 
 		// Found by the spike, not the docs: without this, rodio writes a paragraph to
 		// stderr when the sink drops at exit (PLAN §7).
@@ -243,6 +269,17 @@ impl Engine {
 	}
 }
 
+/// Whether a stream error means the stream is gone and needs a new device (PLAN §11, Q89).
+/// The rest — an underrun, a route cpal followed on its own — are glitches it plays through.
+fn is_fatal(kind: CpalErrorKind) -> bool {
+	matches!(
+		kind,
+		CpalErrorKind::DeviceNotAvailable
+			| CpalErrorKind::StreamInvalidated
+			| CpalErrorKind::HostUnavailable
+	)
+}
+
 /// Open a file as a seekable, measurable stream of samples.
 ///
 /// Shared by playback and by the waveform scan, because the incantation is the part the
@@ -404,6 +441,18 @@ pub(crate) mod tests {
 
 		// Assert
 		assert_eq!(decoded, [1.2, -1.2, 1.5, -1.5, 0.0, 0.5]);
+	}
+
+	/// Only a stream that is gone sends the app looking for a device (PLAN Q89): a route cpal
+	/// followed by itself, as when headphones come out with speakers still there, plays on, and
+	/// reconnecting then would pause a set for nothing.
+	#[test]
+	fn only_a_stream_that_is_gone_is_fatal() {
+		// Act / Assert
+		assert!(is_fatal(CpalErrorKind::DeviceNotAvailable));
+		assert!(is_fatal(CpalErrorKind::StreamInvalidated));
+		assert!(!is_fatal(CpalErrorKind::DeviceChanged));
+		assert!(!is_fatal(CpalErrorKind::Xrun));
 	}
 
 	/// The two players summed and limited, as the engine sends them to the device. A mix

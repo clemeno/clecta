@@ -72,6 +72,11 @@ const SWEEP_STEPS: u32 = 30;
 /// while there is something waiting, so nothing ticks at rest.
 const WATCH_SETTLE: Duration = Duration::from_millis(500);
 
+/// How often the app looks for an audio device while it has none (PLAN §11, Q89). Opening one
+/// that is not there fails at once, so the cost of a second is nothing, and a device plugged
+/// back in is playing again before anyone reaches for the button.
+const RECONNECT_EVERY: Duration = Duration::from_secs(1);
+
 /// How a queue scrolls itself while a drag hovers one of its edges (PLAN §7a).
 ///
 /// 30 ms is 33 fps, smooth for something the eye is tracking a target through, and eight
@@ -302,6 +307,11 @@ pub enum Message {
 	DecksDragged(f32),
 	/// Re-open the audio device after it went away (PLAN §11).
 	ReconnectPressed,
+	/// The retry timer's attempt at the same, which runs while there is no device (Q89).
+	ReconnectDue,
+	/// The device of this engine generation has gone (Q89). The number tells it from a late
+	/// answer about an engine already replaced.
+	DeviceLost(u32),
 	/// A directory listing came back off the GUI thread.
 	FilesListed(PathBuf, Result<Vec<Entry>, String>),
 	/// Which files of a listing the store already answers for in full, and how long the music in
@@ -369,6 +379,8 @@ pub struct Clecta {
 	/// `None` when there is no usable output device. The app still runs — it browses,
 	/// and offers a **Reconnect audio** button (PLAN §11).
 	engine: Option<Engine>,
+	/// Which engine this is, counting up from 0 at boot: what a `DeviceLost` is checked against.
+	generation: u32,
 	decks: [Deck; 2],
 	crossfader: f32,
 	curve: Curve,
@@ -599,14 +611,14 @@ impl Clecta {
 			.expect("splitting the only pane always succeeds");
 		panes.resize(tree_split, TREE_RATIO);
 
-		let (engine, notice) = match Engine::new() {
-			Ok(engine) => {
+		let (engine, notice, watching) = match open_engine(0) {
+			Ok((engine, watching)) => {
 				let notice = format!("audio device: {}", engine.description());
-				(Some(engine), notice)
+				(Some(engine), notice, watching)
 			}
-			// Not fatal. The browser still works, and the button to try again is in the
-			// status bar.
-			Err(error) => (None, format!("no audio: {error:#}")),
+			// Not fatal. The browser still works, the app keeps looking for a device, and the
+			// button to try again at once is in the status bar.
+			Err(error) => (None, format!("no audio: {error:#}"), Task::none()),
 		};
 
 		let mut decks = [Deck::default(), Deck::default()];
@@ -621,6 +633,7 @@ impl Clecta {
 
 		let mut app = Self {
 			engine,
+			generation: 0,
 			decks,
 			crossfader: settings.crossfader,
 			curve: settings.curve,
@@ -674,6 +687,7 @@ impl Clecta {
 		let task = Task::batch([
 			app.select_folder(settings.folder.unwrap_or_else(fsio::home)),
 			app.measure_queues(),
+			watching,
 		]);
 		// Restoring is not a change. Without this, every launch would write the file back
 		// two seconds later having altered nothing.
@@ -781,6 +795,13 @@ impl Clecta {
 			Subscription::none()
 		};
 
+		// Looking for an audio device, only while there is none (Q89).
+		let retry = if self.engine.is_none() {
+			time::every(RECONNECT_EVERY).map(|_| Message::ReconnectDue)
+		} else {
+			Subscription::none()
+		};
+
 		// The tree's folders, the same two ways: watched while open, settled while stale.
 		let open = self.tree.open();
 		let tree_watcher = if open.is_empty() {
@@ -820,6 +841,7 @@ impl Clecta {
 			settle,
 			tree_watcher,
 			tree_settle,
+			retry,
 			scrolling,
 			collapse,
 			keyboard(),
@@ -1360,7 +1382,25 @@ impl Clecta {
 				self.dirty = true;
 			}
 
-			Message::ReconnectPressed => return self.reconnect(),
+			Message::ReconnectPressed => return self.reconnect(true),
+
+			Message::ReconnectDue => return self.reconnect(false),
+
+			// The device went, and nothing replaced it (Q89). Both players pause where they
+			// stand — the model keeps the place, which is what a reconnect goes back to — and the
+			// retry timer starts with the engine gone. A late word about an engine already
+			// replaced is ignored.
+			Message::DeviceLost(generation) => {
+				if generation == self.generation && self.engine.take().is_some() {
+					for id in DeckId::ALL {
+						if self.decks[id.index()].is_playing() {
+							self.decks[id.index()].moved(id, deck::Event::Pause, &None);
+						}
+					}
+					self.notice =
+						"audio device lost — paused, and back as soon as there is one".to_string();
+				}
+			}
 
 			Message::FilesListed(folder, result) => {
 				// A listing for a folder the user has already navigated away from is
@@ -2218,18 +2258,24 @@ impl Clecta {
 			.map(|(pane, _)| *pane)
 	}
 
-	/// Re-open the audio device and put both tracks back where they were, paused at 0.
-	fn reconnect(&mut self) -> Task<Message> {
-		match Engine::new() {
-			Ok(engine) => {
+	/// Re-open the audio device and put both tracks back where they were, paused (PLAN §11,
+	/// Q89). By hand — the button — a failure says so; the retry timer's says nothing, or the
+	/// notice line would read "no audio" afresh every second.
+	fn reconnect(&mut self, by_hand: bool) -> Task<Message> {
+		let watching = match open_engine(self.generation + 1) {
+			Ok((engine, watching)) => {
 				self.notice = format!("audio device: {}", engine.description());
 				self.engine = Some(engine);
+				self.generation += 1;
+				watching
 			}
 			Err(error) => {
-				self.notice = format!("no audio: {error:#}");
+				if by_hand {
+					self.notice = format!("no audio: {error:#}");
+				}
 				return Task::none();
 			}
-		}
+		};
 
 		self.apply_gains();
 		// A fresh `Engine` starts both players at the track's own speed with no lock, so a
@@ -2238,20 +2284,14 @@ impl Clecta {
 		self.apply_rates();
 
 		// A new device means new players, so whatever was loaded is gone from the audio
-		// side even though the model still lists it.
-		let mut tasks = Vec::new();
+		// side even though the model still lists it — and the model is right about where.
 		for id in DeckId::ALL {
-			let Some(path) = self.decks[id.index()]
-				.track
-				.as_ref()
-				.map(|track| track.path.clone())
-			else {
-				continue;
-			};
-			tasks.push(self.load(id, path));
+			if let Some(notice) = self.decks[id.index()].reopened(id, &self.engine) {
+				self.notice = notice;
+			}
 		}
 
-		Task::batch(tasks)
+		watching
 	}
 
 	/// Push both rate sliders and both locks to a device that has not been told yet — a fresh
@@ -2696,6 +2736,24 @@ fn watch(folder: &PathBuf) -> impl Stream<Item = Message> + use<> {
 #[allow(clippy::ptr_arg)]
 fn watch_tree(folders: &Vec<PathBuf>) -> impl Stream<Item = Message> + use<> {
 	watch_folders(folders.clone(), Message::TreeTouched)
+}
+
+/// Open the audio device, with the task that says when it has gone (PLAN §11, Q89).
+///
+/// The stream's error callback answers a one-shot channel, and the task awaits it: nothing
+/// runs while the device is fine, and the word arrives the moment it is not, whatever the app
+/// is doing — no timer polls a flag. An engine that is replaced drops its sender, and the
+/// `Canceled` that leaves the task with ends it in silence.
+fn open_engine(generation: u32) -> anyhow::Result<(Engine, Task<Message>)> {
+	let (lost, gone) = oneshot::channel();
+	let engine = Engine::new(move || {
+		let _ = lost.send(());
+	})?;
+	let watching = Task::future(gone).then(move |answer| match answer {
+		Ok(()) => Task::done(Message::DeviceLost(generation)),
+		Err(_) => Task::none(),
+	});
+	Ok((engine, watching))
 }
 
 /// One watcher over `folders`, sending `touched` for every change in any of them.

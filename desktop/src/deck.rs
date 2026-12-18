@@ -319,6 +319,21 @@ impl Deck {
 		}
 	}
 
+	/// A new audio device (PLAN §11, Q89): put the track back into the player where the model
+	/// says it is. The model is left alone — its track, its scan, its position — because nothing
+	/// about the file changed, only where it plays; and nothing is started, because the device
+	/// went away with the players paused.
+	pub fn reopened(&self, id: DeckId, engine: &Option<Engine>) -> Option<String> {
+		let (Some(engine), Some(track)) = (engine, &self.track) else {
+			return None;
+		};
+		engine
+			.load(id, &track.path)
+			.and_then(|_| engine.seek(id, self.position, &track.path))
+			.err()
+			.map(|error| format!("{}: {error:#}", id.label()))
+	}
+
 	/// The file ran out (PLAN §7): put it back in the player, and stop at the top of it.
 	///
 	/// `empty()` going true means rodio has *consumed* the source and dropped it, so there is
