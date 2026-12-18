@@ -11,6 +11,8 @@ directory: `desktop/PLAN.md` is the design record and carries the decision log, 
   the `pre-push` hook in `.githooks/` runs it too, once `git config core.hooksPath .githooks` is set.
 - **Naming** is idiomatic Rust, and PLAN §13 records why the organization's prefix rules yield
   to `rustc`'s own lints here.
+- **Shortcuts** get a `ponytail:` comment naming the ceiling and the upgrade path (PLAN §13), not
+  `shortcut:`, so every one carries the tag the code already uses.
 - **Windows**: a running `clecta.exe` locks `target/debug/clecta.exe`, so `cargo build` fails with
   os error 5 until the app is closed; `cargo test` and `cargo clippy` still work. A GUI launch writes
   stderr to `clecta-data/clecta.log`. `desktop/scripts/launch-windows.ps1` starts an isolated copy
