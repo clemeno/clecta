@@ -194,6 +194,9 @@ pub enum Message {
 	Nudged(DeckId, f32),
 	/// A press on a player's lane in the rhythm band (Q95): held still until the release.
 	Held(DeckId),
+	/// That lane dragged and let go (Q97): the place in the file the hand left under the
+	/// playhead, sought before the release lets the hold go.
+	Scrubbed(DeckId, Duration),
 	/// The **MT/KL** switch beside it (PLAN §7c): on, the slider changes the tempo alone
 	/// and the key stays put.
 	KeyLockToggled(DeckId, bool),
@@ -909,6 +912,16 @@ impl Clecta {
 			Message::Held(id) => {
 				self.decks[id.index()].held(id, true, &self.engine);
 				self.holding = Some(id);
+			}
+
+			Message::Scrubbed(id, to) => {
+				// Past the end is the end: the lane that was dragged does not know how long the
+				// file is, and the deck does when the decoder could say.
+				let end = self.decks[id.index()]
+					.track
+					.as_ref()
+					.and_then(|track| track.duration);
+				self.seek_to(id, end.map_or(to, |end| to.min(end)));
 			}
 
 			Message::KeyLockToggled(id, on) => {
@@ -2537,7 +2550,7 @@ impl Clecta {
 				position: deck.position,
 				rate: deck.rate,
 				grid: self.grid(id),
-				playing: deck.is_playing(),
+				loaded: deck.transport.has_track(),
 				// The audio really moving: the hold and the slider's pause end both leave the
 				// transport saying Playing over a paused device (Q95, PLAN §7c).
 				running: deck.is_playing()
@@ -2555,7 +2568,11 @@ impl Clecta {
 		container(
 			row![
 				column![label(DeckId::One), label(DeckId::Two)].spacing(ui::rhythm::GAP),
-				ui::rhythm::view([lane(DeckId::One), lane(DeckId::Two)], Message::Held),
+				ui::rhythm::view(
+					[lane(DeckId::One), lane(DeckId::Two)],
+					Message::Held,
+					Message::Scrubbed,
+				),
 			]
 			.spacing(BAND_PADDING),
 		)

@@ -3357,12 +3357,24 @@ downbeat.
 **A press on a lane holds its player** (Q95), like a hand on a record: the audio pauses where
 it is while the button is down, and plays on from there at the release, wherever the pointer
 has gone by then. Releasing on the other track's beat starts the held one in phase, which is
-the gesture the band was missing to be more than a picture. Only a playing player's lane
-takes it — the cursor is a hand over one and nothing over the other — and the transport says
-Playing throughout, the slider's pause-end rule (§7c): the hand is the visible reason for the
-silence, and lifting it ends the gesture. The widget reports the press only (`lane_at` picks
-the lane, split at the middle of the gap); the release is the app's global listener, the one
-that already ends a drag and a nudge, because a release off the band is still the end.
+the gesture the band was missing to be more than a picture. Any lane with a track takes the
+press, and the cursor is an open hand over one and nothing over an empty one (Q97). Only a
+playing player is paused by it. The transport says Playing throughout, the slider's pause-end
+rule (§7c): the hand is the visible reason for the silence, and lifting it ends the gesture.
+`lane_at` picks the lane, split at the middle of the gap. The release that lets the hold go is
+the app's global listener, the one that already ends a drag and a nudge, because a release off
+the band is still the end.
+
+**And the hand can move the record** (Q97). Dragging a grabbed lane slides its music under the
+playhead at the scale it is drawn at, `dragged`, so a drag to the left brings later music in,
+and the cursor is a closed hand until the release. A paused or stopped player's lane drags the
+same way, which is how a track waiting to come in is cued to a beat. The drag is drawn only:
+the widget keeps the lane where the hand puts it, and seeks **once, at the release**, through
+`Scrubbed`, clamped by the app to the track's length. A seek per move was rejected, because each
+one waits up to 5 ms for the audio thread and a mouse sends hundreds of moves a second. The
+seek has to land before the hold lets go, or the old place would play for a moment first. It
+does: a widget's message is handled in the same pass as the event (iced_winit 0.14's loop), and
+the global listener's comes back from the subscription a pass later.
 
 **The band moves every frame the screen shows** (Q96), not on the 20 Hz tick (§4). The tick
 moved it in steps of about seven pixels at a thousand-pixel width, and they bothered the user.
@@ -3495,6 +3507,7 @@ decided.
 | Q94 | How the beats of the two players are lined up by hand | **Sync. lines up the beats while both play, and two held nudges, `«` and `»`, bend the rate 4% for the rest. The user asked for it (2026-12-19).** Revisits Q93's "tempo only": once the tempo matched, nothing could move a track by a fraction of a beat. The strip's click moves in steps of hundreds of milliseconds, and the slider in 1% steps. Sync. now also seeks at most half a beat, to the place on its grid that is as far through a beat as the other track is, with both playheads read from the engine at the press. Beats only, since the downbeat is a guess (§14f). The seek's latency is not compensated, and is unmeasured. A nudge bends only what the engine is told (`Deck::bent`), never the slider or the saved rate, and the global release listener ends it wherever the pointer is let go. Rejected: a sync that keeps following the other player, which needs a leader and rules for it; a Play that waits for the next beat, which needs timing inside the audio thread; and a finer slider, which Sync. and the nudges make unnecessary | §7c, §14f |
 | Q95 | Whether a player can be held still by hand | **Yes — a press on its lane in the rhythm band pauses its audio, and the release plays it on from there. The user asked for it (2026-12-19).** The record held under a hand: let go on the other track's beat and it starts in phase. Only a playing player's lane, with the cursor a hand over it. The transport says Playing throughout, as at the slider's pause end. The band reports the press, and the global release listener that ends drags and nudges ends this too, wherever the pointer is | §14f, §7c |
 | Q96 | How the rhythm band moves | **Every frame the screen shows, on its own, smooth yet on the audio's own playhead. The user asked for it (2026-12-19), the steps of the 20 Hz tick having stuttered.** The widget handles `RedrawRequested` and asks for the next frame while a lane runs, so the app's `view` is not rebuilt per frame. Each frame it reads the playhead and the rate from the engine's atomics (`Engine::clock`). `follow` moves the drawn playhead on at that rate and pulls it onto the reading with a 150 ms time constant. A gap past 100 ms is a jump. The readings come in steps of up to 48 ms of file, measured on a real device, and the simulated result moves no frame more than a quarter of a pixel off the rate. The player strips below still move on the tick: the band is where beats are compared | §14f, §4 |
+| Q97 | Whether a grabbed lane can be dragged | **Yes — the music follows the hand under the playhead, and the release seeks there once, before the hold lets go. The user asked for it (2026-12-19).** Revisits Q95's "only a playing player's lane": any lane with a track can be grabbed, so a paused track can be cued to a beat. The press still pauses only a playing one. The drag is drawn by the widget alone, and the seek waits for the release, because a seek per move blocks the window up to 5 ms each. The widget's `Scrubbed` is handled in the same pass as the release event, and the app's global listener, which resumes, a pass later. So the old place is never heard | §14f |
 
 Nothing is open. Q5 and Q6 were the two the plan deliberately left for a compiler to
 answer; both were settled by a throwaway spike, which is now deleted — what it proved

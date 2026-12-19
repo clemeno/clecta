@@ -84,8 +84,8 @@ pub struct Lane<'a> {
 	/// The player's rate slider: how many seconds of file pass in one second of output.
 	pub rate: f32,
 	pub grid: Option<Grid>,
-	/// The player is playing, so a press can hold it (Q95).
-	pub playing: bool,
+	/// The player has a track, so its lane can be grabbed (Q95, Q97).
+	pub loaded: bool,
 	/// The audio is actually running — playing, and neither held nor at the slider's pause
 	/// end — so the drawn playhead moves between readings (Q96).
 	pub running: bool,
@@ -93,18 +93,39 @@ pub struct Lane<'a> {
 	pub clock: Option<&'a Shared>,
 }
 
-/// Both lanes, Player 1 above Player 2, and what a press on one says.
+/// Both lanes, Player 1 above Player 2, what a press on one says, and where a drag let go.
 struct Band<'a, Message> {
 	lanes: [Lane<'a>; 2],
 	on_hold: Box<dyn Fn(DeckId) -> Message + 'a>,
+	on_scrub: Box<dyn Fn(DeckId, Duration) -> Message + 'a>,
 }
 
-/// What the band remembers between frames (Q96): when the last one was, and where each lane's
-/// playhead was drawn in it, in the file's seconds.
+/// What the band remembers between frames (Q96): when the last one was, where each lane's
+/// playhead was drawn in it, in the file's seconds, and the lane in the hand, if one is (Q97).
 #[derive(Default)]
 struct State {
 	frame: Option<Instant>,
 	shown: [Option<f64>; 2],
+	drag: Option<Drag>,
+}
+
+/// A lane in the hand (Q97): which, where the press was, and the playhead then and now.
+#[derive(Clone, Copy)]
+struct Drag {
+	lane: usize,
+	from_x: f32,
+	from: f64,
+	to: f64,
+}
+
+/// Where a lane grabbed with its playhead at `from` has been dragged to, `dx` pixels later
+/// (Q97). The music follows the hand at the scale it is drawn at, so a drag to the left brings
+/// later music under the playhead, as on a record. Never before the file's start; past its end
+/// is the app's to clamp, since the lane does not know how long the file is.
+fn dragged(from: f64, dx: f32, width: f32, rate: f32) -> f64 {
+	let per_second = f64::from(width) / (2.0 * WINDOW);
+	let rate = f64::from(rate).max(MIN_RATE);
+	(from - f64::from(dx) / per_second * rate).max(0.0)
 }
 
 /// How fast a drawn playhead is pulled onto the audio's own (Q96), as a time constant. The
@@ -138,19 +159,20 @@ fn follow(shown: f64, heard: f64, rate: f64, dt: f64) -> f64 {
 pub fn view<'a, Message: 'a>(
 	lanes: [Lane<'a>; 2],
 	on_hold: impl Fn(DeckId) -> Message + 'a,
+	on_scrub: impl Fn(DeckId, Duration) -> Message + 'a,
 ) -> Element<'a, Message> {
 	Element::new(Band {
 		lanes,
 		on_hold: Box::new(on_hold),
+		on_scrub: Box::new(on_scrub),
 	})
 }
 
 /// The lane under a point `y` pixels down from the band's top: the upper one to the middle of
-/// the gap, the lower one past it. `None` for a lane whose player is not playing, which a press
-/// could not hold.
+/// the gap, the lower one past it. `None` for a lane with no track, which has nothing to grab.
 fn lane_at(lanes: &[Lane<'_>; 2], y: f32) -> Option<DeckId> {
 	let index = usize::from(y >= LANE + GAP / 2.0);
-	lanes[index].playing.then_some(DeckId::ALL[index])
+	lanes[index].loaded.then_some(DeckId::ALL[index])
 }
 
 /// The colours are roles from the palette, like the strip's — and the same roles where the
@@ -174,8 +196,10 @@ where
 		tree::State::new(State::default())
 	}
 
-	/// A left press on a playing lane holds its player (Q95). The press only: the release that
-	/// lets go is caught by the app, because the pointer can be anywhere by then.
+	/// A left press on a lane grabs it and holds its player (Q95); a move drags it, drawn where
+	/// the hand puts it; the release seeks there, once (Q97). One seek and not one per move: each
+	/// waits up to 5 ms for the audio thread, and a mouse sends hundreds of moves a second. The
+	/// hold's own release is the app's, caught wherever the pointer is.
 	///
 	/// And each frame, the lanes' playheads moved on (Q96), and the next frame asked for while
 	/// either runs. Only a redraw: the app's `view` is not rebuilt for it.
@@ -190,53 +214,91 @@ where
 		shell: &mut Shell<'_, Message>,
 		_viewport: &Rectangle,
 	) {
-		if let Event::Window(window::Event::RedrawRequested(now)) = event {
-			let state = tree.state.downcast_mut::<State>();
-			let dt = state.frame.map_or(f64::INFINITY, |then| {
-				now.saturating_duration_since(then).as_secs_f64()
-			});
-			state.frame = Some(*now);
-			for (lane, shown) in self.lanes.iter().zip(&mut state.shown) {
-				let heard = lane
-					.clock
-					.map_or(lane.position, Shared::position)
-					.as_secs_f64();
-				*shown = Some(match (*shown, lane.clock) {
-					(Some(was), Some(clock)) if lane.running => {
-						follow(was, heard, f64::from(clock.rate()), dt)
-					}
-					_ => heard,
-				});
-			}
-			if self
-				.lanes
-				.iter()
-				.any(|lane| lane.running && lane.clock.is_some())
-			{
-				shell.request_redraw();
-			}
-			return;
-		}
-
+		let state = tree.state.downcast_mut::<State>();
 		let bounds = layout.bounds();
-		if let Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) = event
-			&& let Some(at) = cursor.position_over(bounds)
-			&& let Some(id) = lane_at(&self.lanes, at.y - bounds.y)
-		{
-			shell.publish((self.on_hold)(id));
-			shell.capture_event();
+		match event {
+			Event::Window(window::Event::RedrawRequested(now)) => {
+				let dt = state.frame.map_or(f64::INFINITY, |then| {
+					now.saturating_duration_since(then).as_secs_f64()
+				});
+				state.frame = Some(*now);
+				for (lane, shown) in self.lanes.iter().zip(&mut state.shown) {
+					let heard = lane
+						.clock
+						.map_or(lane.position, Shared::position)
+						.as_secs_f64();
+					*shown = Some(match (*shown, lane.clock) {
+						(Some(was), Some(clock)) if lane.running => {
+							follow(was, heard, f64::from(clock.rate()), dt)
+						}
+						_ => heard,
+					});
+				}
+				// A lane in the hand is where the hand put it: the audio is still where it was
+				// grabbed, and goes there only at the release.
+				if let Some(drag) = state.drag {
+					state.shown[drag.lane] = Some(drag.to);
+				}
+				if self
+					.lanes
+					.iter()
+					.any(|lane| lane.running && lane.clock.is_some())
+				{
+					shell.request_redraw();
+				}
+			}
+			Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+				if let Some(at) = cursor.position_over(bounds)
+					&& let Some(id) = lane_at(&self.lanes, at.y - bounds.y)
+				{
+					let lane = id.index();
+					// From where it is drawn, so the first move does not jump.
+					let from = state.shown[lane].unwrap_or(self.lanes[lane].position.as_secs_f64());
+					state.drag = Some(Drag {
+						lane,
+						from_x: at.x,
+						from,
+						to: from,
+					});
+					shell.publish((self.on_hold)(id));
+					shell.capture_event();
+				}
+			}
+			Event::Mouse(mouse::Event::CursorMoved { position }) => {
+				if let Some(drag) = &mut state.drag {
+					let rate = self.lanes[drag.lane].rate;
+					drag.to = dragged(drag.from, position.x - drag.from_x, bounds.width, rate);
+					state.shown[drag.lane] = Some(drag.to);
+					shell.request_redraw();
+				}
+			}
+			Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+				// Published before the app's own release, which lets the hold go: a widget's
+				// message is handled in the same pass as the event, a subscription's after it.
+				if let Some(drag) = state.drag.take()
+					&& drag.to != drag.from
+					&& let Ok(to) = Duration::try_from_secs_f64(drag.to)
+				{
+					shell.publish((self.on_scrub)(DeckId::ALL[drag.lane], to));
+				}
+			}
+			_ => {}
 		}
 	}
 
-	/// A hand over a lane that can be held, and nothing over one that cannot.
+	/// A closed hand while a lane is in it, wherever the pointer has wandered; an open one over a
+	/// lane that can be grabbed, and nothing over one that cannot.
 	fn mouse_interaction(
 		&self,
-		_tree: &Tree,
+		tree: &Tree,
 		layout: Layout<'_>,
 		cursor: mouse::Cursor,
 		_viewport: &Rectangle,
 		_renderer: &Renderer,
 	) -> mouse::Interaction {
+		if tree.state.downcast_ref::<State>().drag.is_some() {
+			return mouse::Interaction::Grabbing;
+		}
 		let bounds = layout.bounds();
 		match cursor.position_over(bounds) {
 			Some(at) if lane_at(&self.lanes, at.y - bounds.y).is_some() => mouse::Interaction::Grab,
@@ -545,21 +607,21 @@ mod tests {
 	}
 
 	#[test]
-	fn a_press_holds_the_lane_it_lands_on_and_only_a_playing_one() {
-		// Arrange: Player 1 playing, Player 2 not.
-		let lane = |playing| Lane {
+	fn a_press_grabs_the_lane_it_lands_on_and_only_a_loaded_one() {
+		// Arrange: a track in Player 1, none in Player 2.
+		let lane = |loaded| Lane {
 			envelope: &[],
 			position: Duration::ZERO,
 			rate: 1.0,
 			grid: None,
-			playing,
-			running: playing,
+			loaded,
+			running: loaded,
 			clock: None,
 		};
 		let lanes = [lane(true), lane(false)];
 
 		// Act / Assert: the upper lane down to the middle of the gap, the lower one past it —
-		// which is not playing, so a press there holds nothing.
+		// which has no track, so a press there grabs nothing.
 		assert_eq!(lane_at(&lanes, 0.0), Some(DeckId::One));
 		assert_eq!(lane_at(&lanes, LANE + GAP / 2.0 - 0.5), Some(DeckId::One));
 		assert_eq!(lane_at(&lanes, LANE + GAP / 2.0), None);
@@ -567,6 +629,34 @@ mod tests {
 			lane_at(&[lane(false), lane(true)], HEIGHT - 1.0),
 			Some(DeckId::Two)
 		);
+	}
+
+	#[test]
+	fn a_dragged_lane_follows_the_hand_at_the_scale_it_is_drawn() {
+		// Arrange: a band 800 pixels wide shows four seconds either side, so 100 pixels a second
+		// of output.
+		let width = 800.0;
+
+		// Act / Assert: to the left brings later music under the playhead, as on a record, and to
+		// the right earlier; at 150% the same hand moves half as much file again, because the
+		// lane is drawn that much tighter.
+		assert!(
+			(dragged(30.0, -200.0, width, 1.0) - 32.0).abs() < 1e-9,
+			"left is later"
+		);
+		assert!(
+			(dragged(30.0, 100.0, width, 1.0) - 29.0).abs() < 1e-9,
+			"right is earlier"
+		);
+		assert!(
+			(dragged(30.0, -200.0, width, 1.5) - 33.0).abs() < 1e-9,
+			"at 150%"
+		);
+
+		// Never before the file's start, and a slider at its pause end drags at the slowest
+		// rate the lane is drawn at rather than not at all.
+		assert_eq!(dragged(0.5, 400.0, width, 1.0), 0.0, "the start");
+		assert!(dragged(30.0, -200.0, width, 0.0) > 30.0, "the pause end");
 	}
 
 	#[test]

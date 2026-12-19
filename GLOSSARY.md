@@ -53,7 +53,8 @@ _Avoid_: pitch bend — with the key lock on, the pitch does not move
 
 **Hold**:
 A press on a playing deck's lane in the rhythm band: the deck is silent and still until the
-release, then plays on from the same place. The transport stays Playing throughout.
+release, then plays on from the same place, or from wherever a drag left it. The transport
+stays Playing throughout. A paused deck's lane can be grabbed and dragged the same way.
 _Avoid_: pause — Pause is the transport button, and a hold does not change the transport
 
 **Varispeed**:
