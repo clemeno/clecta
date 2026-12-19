@@ -3376,6 +3376,31 @@ seek has to land before the hold lets go, or the old place would play for a mome
 does: a widget's message is handled in the same pass as the event (iced_winit 0.14's loop), and
 the global listener's comes back from the subscription a pass later.
 
+**Under the hand, a playing record sounds like one** (Q98): the drag is heard as it is made,
+forwards and backwards, as if the record were under the cartridge. A paused one's drag stays
+silent, since it is a cue. Three parts:
+- **The hand goes straight to the audio thread.** The band writes the drag's offset into an
+  atomic on every move (`Shared::move_hand`). A message per move would rebuild the whole view
+  each time.
+- **The sound comes from a groove, not the decoder.** The wrapper (`stretch.rs`) stops pulling
+  from the decoder and reads a window of the file around the grab point at wherever the hand has
+  taken the record, interpolated like the varispeed. Backwards needs audio that has already been
+  decoded, so the grab decodes 8 s either side (`audio::groove`) on a thread of its own, with a
+  decoder of its own. Until it lands, some tens of milliseconds, the record is silent. A groove
+  decoded for a track since replaced is refused by its load number.
+- **It moves like a record.** The record follows the hand over 15 ms, which turns the mouse's
+  steps into a smooth speed, the pitch heard, capped at 4×. Its level follows that speed, as a
+  cartridge's output does, over 3 ms. So a still record is silent rather than a held sample, and
+  a grab fades out instead of clicking.
+
+Letting go fades the sound back in over ~6 ms from wherever the hand's level had fallen. With no
+drag, playback resumes from where the decoder stopped, which is where the hand took hold. After a
+drag, the release's seek goes to where the player says the record really is, rather than where
+the lane drew it, a few milliseconds apart. A seek under the hand starts the hand again from
+there, still and silent, so the old move is never replayed. `ponytail:` past 8 s from the grab
+the record is silent, and it plays from the right place again once the release seeks. A groove
+that follows the hand, decoded further as it goes, is the upgrade if anyone scratches that far.
+
 **The band moves every frame the screen shows** (Q96), not on the 20 Hz tick (§4). The tick
 moved it in steps of about seven pixels at a thousand-pixel width, and they bothered the user.
 A faster tick would have rebuilt the whole `view` per frame. Instead the widget animates
@@ -3508,6 +3533,7 @@ decided.
 | Q95 | Whether a player can be held still by hand | **Yes — a press on its lane in the rhythm band pauses its audio, and the release plays it on from there. The user asked for it (2026-12-19).** The record held under a hand: let go on the other track's beat and it starts in phase. Only a playing player's lane, with the cursor a hand over it. The transport says Playing throughout, as at the slider's pause end. The band reports the press, and the global release listener that ends drags and nudges ends this too, wherever the pointer is | §14f, §7c |
 | Q96 | How the rhythm band moves | **Every frame the screen shows, on its own, smooth yet on the audio's own playhead. The user asked for it (2026-12-19), the steps of the 20 Hz tick having stuttered.** The widget handles `RedrawRequested` and asks for the next frame while a lane runs, so the app's `view` is not rebuilt per frame. Each frame it reads the playhead and the rate from the engine's atomics (`Engine::clock`). `follow` moves the drawn playhead on at that rate and pulls it onto the reading with a 150 ms time constant. A gap past 100 ms is a jump. The readings come in steps of up to 48 ms of file, measured on a real device, and the simulated result moves no frame more than a quarter of a pixel off the rate. The player strips below still move on the tick: the band is where beats are compared | §14f, §4 |
 | Q97 | Whether a grabbed lane can be dragged | **Yes — the music follows the hand under the playhead, and the release seeks there once, before the hold lets go. The user asked for it (2026-12-19).** Revisits Q95's "only a playing player's lane": any lane with a track can be grabbed, so a paused track can be cued to a beat. The press still pauses only a playing one. The drag is drawn by the widget alone, and the seek waits for the release, because a seek per move blocks the window up to 5 ms each. The widget's `Scrubbed` is handled in the same pass as the release event, and the app's global listener, which resumes, a pass later. So the old place is never heard | §14f |
+| Q98 | Whether a drag under the hand is heard | **Yes, while the player is playing: the record plays what the hand does with it, forwards and backwards, like a record under the cartridge. The user asked for it (2026-12-19), "only if the player is playing".** Revisits Q95's hold, which paused the device: a playing record is now taken hold of instead, and a still hand is silent because the level follows the speed. The wrapper reads a groove, 8 s either side of the grab, decoded on its own thread by its own decoder, at the place the hand has taken it to: followed over 15 ms, at most 4×, as loud as it is fast. The band writes the hand into an atomic per move, so no message rebuilds the view. A paused record's drag is still a silent cue. The release seeks to where the player says the record is | §14f, §7c |
 
 Nothing is open. Q5 and Q6 were the two the plan deliberately left for a compiler to
 answer; both were settled by a throwaway spike, which is now deleted — what it proved

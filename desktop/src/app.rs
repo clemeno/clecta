@@ -915,12 +915,23 @@ impl Clecta {
 			}
 
 			Message::Scrubbed(id, to) => {
+				// A scratched record (Q98) is wherever the hand really left it, which the player
+				// has been publishing all along — a few milliseconds from what the lane drew,
+				// and those would be heard as a jump at the release.
+				let deck = &self.decks[id.index()];
+				let to = match &self.engine {
+					Some(engine)
+						if self.holding == Some(id)
+							&& deck.is_playing()
+							&& deck.rate >= deck::RATE_FLOOR =>
+					{
+						engine.position(id)
+					}
+					_ => to,
+				};
 				// Past the end is the end: the lane that was dragged does not know how long the
 				// file is, and the deck does when the decoder could say.
-				let end = self.decks[id.index()]
-					.track
-					.as_ref()
-					.and_then(|track| track.duration);
+				let end = deck.track.as_ref().and_then(|track| track.duration);
 				self.seek_to(id, end.map_or(to, |end| to.min(end)));
 			}
 

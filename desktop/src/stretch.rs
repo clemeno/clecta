@@ -25,8 +25,8 @@
 //! whose misaligned joins phase audibly on anything tonal.
 
 use std::collections::VecDeque;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rodio::source::SeekError;
@@ -58,6 +58,34 @@ const CORRELATION_STEP: usize = 4;
 /// track at exactly its own speed would cost CPU to make it very slightly worse.
 const ENGAGE: f32 = 0.001;
 
+/// How quickly a record under the hand catches up with the hand (Q98), as a time constant in
+/// seconds. The GUI reports the hand in steps, a mouse move at a time; following each one over
+/// 15 ms turns those steps into a smooth speed, which is the pitch heard, and still keeps the
+/// record within a few hundredths of a second of the hand.
+const HAND: f64 = 0.015;
+
+/// The fastest a hand can spin the record, as a multiple of its own speed (Q98). It also caps
+/// how far past the decoded groove one frame can reach.
+const SPIN: f64 = 4.0;
+
+/// How quickly the level follows the record's speed under the hand (Q98), in seconds: fast
+/// enough to sound like the record stopping, slow enough that the stop is not a click.
+const LEVEL: f64 = 0.003;
+
+/// How many interleaved samples the sound takes to come back after the hand lets go (Q98):
+/// ~6 ms of a stereo file, from wherever the hand's level had fallen to.
+const RETURN: f32 = 512.0;
+
+/// The audio around where the hand took hold of a record (Q98): decoded off the audio thread, on
+/// the GUI's word, so that a scratch can play backwards — which a decoder cannot.
+#[derive(Debug)]
+pub struct Groove {
+	/// The frame of the file its first sample is.
+	pub start: u64,
+	/// Interleaved samples from there on.
+	pub samples: Vec<f32>,
+}
+
 /// One player's rate plumbing, shared between the GUI thread and the audio thread.
 ///
 /// Lives on the `Engine`, one per player, and **survives every load**: the slider and the
@@ -76,6 +104,18 @@ pub struct Shared {
 	/// Interleaved samples per second of the loaded file — sample rate × channels. Written
 	/// at load, read to turn `position` into a `Duration`.
 	per_second: AtomicU32,
+	/// A hand has the record (Q98): the wrapper plays what the hand does with it, from the
+	/// groove, and leaves the decoder where it was.
+	hand: AtomicBool,
+	/// Where the hand has moved the record since it took hold, in the file's seconds, as `f64`
+	/// bits. Written by the rhythm band on every move.
+	moved: AtomicU64,
+	/// How many sources this player has been given, so a groove decoded for one is never played
+	/// under the next.
+	loads: AtomicU32,
+	/// The latest groove, and the load it was decoded for. The audio thread only ever
+	/// `try_lock`s it, so a GUI thread mid-offer costs it a frame of waiting, never a block.
+	groove: Mutex<Option<(u32, Arc<Groove>)>>,
 }
 
 impl Default for Shared {
@@ -85,6 +125,10 @@ impl Default for Shared {
 			rate: AtomicU32::new(1.0_f32.to_bits()),
 			lock: AtomicBool::new(false),
 			per_second: AtomicU32::new(0),
+			hand: AtomicBool::new(false),
+			moved: AtomicU64::new(0.0_f64.to_bits()),
+			loads: AtomicU32::new(0),
+			groove: Mutex::new(None),
 		}
 	}
 }
@@ -129,11 +173,52 @@ impl Shared {
 	}
 
 	/// A new source: remember its format, and put the playhead back at the top. The rate and
-	/// the lock are deliberately left alone — switches stay where they were put.
+	/// the lock are deliberately left alone — switches stay where they were put. The hand and
+	/// its groove are not: they were on the last record.
 	fn loaded(&self, rate: u32, channels: u16) {
 		self.per_second
 			.store(rate.saturating_mul(u32::from(channels)), Ordering::Relaxed);
 		self.position.store(0, Ordering::Relaxed);
+		self.hand.store(false, Ordering::Relaxed);
+		self.loads.fetch_add(1, Ordering::Relaxed);
+		if let Ok(mut groove) = self.groove.lock() {
+			*groove = None;
+		}
+	}
+
+	/// A hand takes hold of the record (Q98), not having moved it yet. Returns the load it took
+	/// hold of, which the groove decoded for it must be offered back with.
+	pub fn grab(&self) -> u32 {
+		self.moved.store(0.0_f64.to_bits(), Ordering::Relaxed);
+		self.hand.store(true, Ordering::Relaxed);
+		self.loads.load(Ordering::Relaxed)
+	}
+
+	/// The hand has moved the record this far from where it took hold, in the file's seconds.
+	pub fn move_hand(&self, seconds: f64) {
+		self.moved.store(seconds.to_bits(), Ordering::Relaxed);
+	}
+
+	/// The hand lets go, and the record plays on (Q98).
+	pub fn let_go(&self) {
+		self.hand.store(false, Ordering::Relaxed);
+	}
+
+	/// The groove decoded around where the hand took hold — dropped if a new source arrived in
+	/// the meantime, whose groove it is not.
+	pub fn offer(&self, load: u32, groove: Groove) {
+		if let Ok(mut slot) = self.groove.lock()
+			&& load == self.loads.load(Ordering::Relaxed)
+		{
+			*slot = Some((load, Arc::new(groove)));
+		}
+	}
+
+	/// The groove the audio thread may play from, if one is there and the lock is free.
+	fn groove(&self) -> Option<Arc<Groove>> {
+		let slot = self.groove.try_lock().ok()?;
+		let (load, groove) = slot.as_ref()?;
+		(*load == self.loads.load(Ordering::Relaxed)).then(|| Arc::clone(groove))
 	}
 
 	/// A seek landed, at this many seconds into the file.
@@ -192,6 +277,32 @@ pub struct Stretched<S> {
 	next_input: f64,
 	/// The stretch alone: the first block passes through unfaded, there being no tail yet.
 	primed: bool,
+	/// The record under a hand (Q98), while it is.
+	scratch: Option<Scratch>,
+	/// The level the sound is coming back at after the hand let go, 1.0 once it is back.
+	level: f32,
+}
+
+/// A record under the hand (Q98): where it was taken hold of, where it is now, and what is
+/// coming out — one frame at a time, handed over a sample at a time.
+struct Scratch {
+	/// Where the hand took hold, in frames: what the listener was hearing then.
+	anchor: f64,
+	/// The playhead as it was published then, given back when the hand lets go without a seek,
+	/// since the decoder has not moved.
+	resumed: u64,
+	/// Where the record is now, in frames, and how loud it sounds there.
+	at: f64,
+	level: f32,
+	/// The two smoothing steps, per frame at this file's rate.
+	follow: f64,
+	fade: f32,
+	groove: Option<Arc<Groove>>,
+	/// The frame being handed over, and which of its samples is next.
+	frame: Vec<f32>,
+	channel: usize,
+	/// Frames since the groove and the playhead were last looked at.
+	count: u32,
 }
 
 impl<S: Source> Stretched<S> {
@@ -210,7 +321,88 @@ impl<S: Source> Stretched<S> {
 			tail: Vec::new(),
 			next_input: 0.0,
 			primed: false,
+			scratch: None,
+			level: 1.0,
 		}
+	}
+
+	/// One sample of the record under the hand (Q98). The decoder is not touched: the sound is
+	/// read from the groove at wherever the hand has taken the record, forwards or backwards,
+	/// interpolated between frames like the varispeed, and as loud as the record is fast —
+	/// what a cartridge does, and why a record held still is silent rather than a held sample.
+	/// Silent too until the groove arrives, and anywhere outside it.
+	fn scratched(&mut self) -> Sample {
+		let channels = self.channels;
+		let rate = f64::from(self.inner.sample_rate().get());
+		if self.scratch.is_none() {
+			self.flush();
+			let published = self.shared.position.load(Ordering::Relaxed);
+			// What is being heard: the playhead, less any re-timed output still queued, which
+			// stands for input the playhead has already counted.
+			let queued = (self.out.len() / channels) as f64 * self.ratio();
+			let anchor = (published as f64 / channels as f64 - queued).max(0.0);
+			self.scratch = Some(Scratch {
+				anchor,
+				resumed: published,
+				at: anchor,
+				level: self.level,
+				follow: 1.0 - (-1.0 / (rate * HAND)).exp(),
+				fade: (1.0 - (-1.0 / (rate * LEVEL)).exp()) as f32,
+				groove: None,
+				frame: vec![0.0; channels],
+				channel: 0,
+				count: 0,
+			});
+		}
+		let shared = Arc::clone(&self.shared);
+		let scratch = self.scratch.as_mut().expect("just made");
+
+		if scratch.channel == 0 {
+			// The groove is looked for until it arrives, and again now and then, for a newer
+			// one; the playhead is published as often as the pass-through publishes its own.
+			let every = FLUSH / channels as u32;
+			if scratch.groove.is_none() || scratch.count.is_multiple_of(every) {
+				scratch.groove = shared.groove().or(scratch.groove.take());
+			}
+			if scratch.count.is_multiple_of(every) {
+				shared
+					.position
+					.store((scratch.at * channels as f64) as u64, Ordering::Relaxed);
+			}
+			scratch.count = scratch.count.wrapping_add(1);
+
+			let hand = f64::from_bits(shared.moved.load(Ordering::Relaxed));
+			let target = scratch.anchor + hand * rate;
+			let speed = ((target - scratch.at) * scratch.follow).clamp(-SPIN, SPIN);
+			scratch.at = (scratch.at + speed).max(0.0);
+			let loud = (speed.abs() as f32).min(1.0);
+			scratch.level += (loud - scratch.level) * scratch.fade;
+
+			let frame = scratch.at.floor();
+			let fraction = (scratch.at - frame) as f32;
+			for (channel, out) in scratch.frame.iter_mut().enumerate() {
+				*out = scratch.groove.as_deref().map_or(0.0, |groove| {
+					let index = |frame: f64| {
+						let offset = frame as i64 - groove.start as i64;
+						usize::try_from(offset)
+							.ok()
+							.map(|offset| offset * channels + channel)
+					};
+					let sample = |frame: f64| {
+						index(frame)
+							.and_then(|index| groove.samples.get(index))
+							.copied()
+							.unwrap_or(0.0)
+					};
+					let here = sample(frame);
+					here + (sample(frame + 1.0) - here) * fraction
+				}) * scratch.level;
+			}
+		}
+
+		let sample = scratch.frame[scratch.channel];
+		scratch.channel = (scratch.channel + 1) % channels;
+		sample
 	}
 
 	fn flush(&mut self) {
@@ -432,7 +624,33 @@ impl<S: Source> Stretched<S> {
 impl<S: Source> Iterator for Stretched<S> {
 	type Item = Sample;
 
+	/// The hand's record while there is a hand on it (Q98), and the stream otherwise — faded
+	/// back in from wherever the hand left the level, so letting go of a still record is not a
+	/// click. A record under a hand never ends: the hand decides, not the file.
 	fn next(&mut self) -> Option<Sample> {
+		if self.shared.hand.load(Ordering::Relaxed) {
+			return Some(self.scratched());
+		}
+		if let Some(scratch) = self.scratch.take() {
+			// Let go without a seek: the decoder never moved, so neither has the playhead.
+			self.shared
+				.position
+				.store(scratch.resumed, Ordering::Relaxed);
+			self.level = scratch.level;
+		}
+
+		let sample = self.flowing()?;
+		if self.level < 1.0 {
+			self.level = (self.level + 1.0 / RETURN).min(1.0);
+			return Some(sample * self.level);
+		}
+		Some(sample)
+	}
+}
+
+impl<S: Source> Stretched<S> {
+	/// The stream as the decoder and the rate make it.
+	fn flowing(&mut self) -> Option<Sample> {
 		let mode = self.shared.mode();
 		if mode != self.mode {
 			self.switch(mode);
@@ -493,6 +711,14 @@ impl<S: Source> Source for Stretched<S> {
 		self.pending = 0;
 		self.shared.sought(position);
 		self.align();
+		// A seek under the hand (Q98) is the app putting the decoder where the hand left the
+		// record: the hand starts again from there, still, and silent until it lets go.
+		if self.scratch.take().is_some() {
+			self.shared
+				.moved
+				.store(0.0_f64.to_bits(), Ordering::Relaxed);
+			self.level = 0.0;
+		}
 		Ok(())
 	}
 }
@@ -552,6 +778,162 @@ mod tests {
 		shared.loaded(4, 2);
 		assert_eq!(shared.position(), Duration::ZERO);
 		assert_eq!(shared.rate(), 1.5);
+	}
+
+	/// Four seconds of a stereo ramp at 44.1 kHz, every frame a different level, so where a
+	/// playhead is can be read off what it plays; wrapped, with the whole of it as its groove
+	/// once a hand takes hold.
+	fn record() -> (Vec<f32>, Arc<Shared>, Stretched<SamplesBuffer>) {
+		let frames = 4 * RATE as usize;
+		let ramp: Vec<f32> = (0..frames)
+			.flat_map(|frame| [frame as f32 / frames as f32; 2])
+			.collect();
+		let shared = Arc::new(Shared::default());
+		let wrapped = Stretched::new(
+			SamplesBuffer::new(
+				NonZero::new(2).expect("two channels"),
+				NonZero::new(RATE).expect("a rate"),
+				ramp.clone(),
+			),
+			Arc::clone(&shared),
+		);
+		(ramp, shared, wrapped)
+	}
+
+	/// This many seconds of a record's output.
+	fn pull(wrapped: &mut Stretched<SamplesBuffer>, seconds: f64) -> Vec<f32> {
+		(0..(seconds * f64::from(RATE)) as usize * 2)
+			.map(|_| wrapped.next().expect("a record under a hand never ends"))
+			.collect()
+	}
+
+	/// The ramp's level at a frame: what playing on from there sounds like.
+	fn level_at(frame: f64) -> f64 {
+		frame / (4.0 * f64::from(RATE))
+	}
+
+	#[test]
+	fn a_record_under_the_hand_plays_what_the_hand_does() {
+		// Arrange: a second played, then taken hold of, its groove there.
+		let (ramp, shared, mut wrapped) = record();
+		pull(&mut wrapped, 1.0);
+		let load = shared.grab();
+		shared.offer(
+			load,
+			Groove {
+				start: 0,
+				samples: ramp,
+			},
+		);
+		// Within one published batch: the player tells the playhead every 512 frames, 11.6 ms.
+		let at = |expected: f64| (shared.position().as_secs_f64() - expected).abs() < 0.015;
+
+		// Act / Assert: held still, it is silent within milliseconds — a cartridge on a still
+		// record — and stays where it was taken hold of.
+		let still = pull(&mut wrapped, 0.05);
+		assert!(
+			still[still.len() - 200..]
+				.iter()
+				.all(|sample| sample.abs() < 1e-3)
+		);
+		assert!(at(1.0), "{:?}", shared.position());
+
+		// Pushed a quarter of a second on, it gets there, sounding on the way.
+		shared.move_hand(0.25);
+		let forward = pull(&mut wrapped, 0.3);
+		assert!(at(1.25), "{:?}", shared.position());
+		assert!(
+			forward.iter().any(|sample| sample.abs() > 0.1),
+			"silent going forward"
+		);
+
+		// Pulled back to a quarter of a second *before* where it was taken, it plays backwards
+		// to there: what the decoder alone could never do.
+		shared.move_hand(-0.25);
+		let backward = pull(&mut wrapped, 0.4);
+		assert!(at(0.75), "{:?}", shared.position());
+		assert!(
+			backward.iter().any(|sample| sample.abs() > 0.1),
+			"silent going back"
+		);
+
+		// Let go with no seek, it plays on from where the hand took hold — the decoder never
+		// moved — faded back in within ~6 ms, so 50 ms on it is the ramp itself.
+		shared.let_go();
+		let after = pull(&mut wrapped, 0.05);
+		let last = f64::from(*after.last().expect("samples"));
+		let expected = level_at(f64::from(RATE) + 0.05 * f64::from(RATE) - 1.0);
+		assert!((last - expected).abs() < 1e-6, "{last} against {expected}");
+	}
+
+	#[test]
+	fn a_seek_under_the_hand_starts_it_again_still_where_the_seek_landed() {
+		// Arrange: a scratch under way, which is what the app seeks out of at the release.
+		let (ramp, shared, mut wrapped) = record();
+		pull(&mut wrapped, 1.0);
+		let load = shared.grab();
+		shared.offer(
+			load,
+			Groove {
+				start: 0,
+				samples: ramp,
+			},
+		);
+		shared.move_hand(0.25);
+		pull(&mut wrapped, 0.3);
+
+		// Act
+		wrapped
+			.try_seek(Duration::from_secs(2))
+			.expect("a buffer seeks");
+
+		// Assert: the hand is still and silent at the new place, the old move forgotten rather
+		// than replayed from there...
+		let held = pull(&mut wrapped, 0.1);
+		assert!(
+			held.iter().all(|sample| sample.abs() < 1e-3),
+			"a blip at the seek"
+		);
+		assert!((shared.position().as_secs_f64() - 2.0).abs() < 0.015);
+
+		// ...and letting go plays on from it.
+		shared.let_go();
+		let after = pull(&mut wrapped, 0.05);
+		let last = f64::from(*after.last().expect("samples"));
+		let expected = level_at(2.0 * f64::from(RATE) + 0.05 * f64::from(RATE) - 1.0);
+		assert!((last - expected).abs() < 1e-6, "{last} against {expected}");
+	}
+
+	#[test]
+	fn a_groove_decoded_for_the_last_track_is_never_scratched() {
+		// Arrange: a hand takes hold, and a new track arrives while its groove is decoding.
+		let shared = Shared::default();
+		let load = shared.grab();
+		shared.loaded(RATE, 2);
+
+		// Act
+		shared.offer(
+			load,
+			Groove {
+				start: 0,
+				samples: vec![1.0; 8],
+			},
+		);
+
+		// Assert: refused, and the hand was on the last record, not on this one.
+		assert!(shared.groove().is_none());
+		assert!(!shared.hand.load(Ordering::Relaxed));
+
+		// While one decoded for the track it was taken for is played.
+		let load = shared.grab();
+		shared.offer(
+			load,
+			Groove {
+				start: 0,
+				samples: vec![1.0; 8],
+			},
+		);
+		assert!(shared.groove().is_some());
 	}
 
 	/// A 44.1 kHz mono sine, in seconds of it — a signal whose pitch a zero-crossing count can

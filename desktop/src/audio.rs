@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::deck::DeckId;
-use crate::stretch::{Shared, Stretched};
+use crate::stretch::{Groove, Shared, Stretched};
 use crate::waveform::{Scan, Scanner};
 
 /// The audio output, alive for as long as the app can make a sound.
@@ -262,6 +262,27 @@ impl Engine {
 		self.shared[id.index()].position()
 	}
 
+	/// A hand takes hold of a playing record (Q98): from now on the player plays what the hand
+	/// does, and the groove it does it in is decoded around the playhead on a thread of its
+	/// own. Until that lands, some tens of milliseconds, the record is as silent as a still one.
+	pub fn grab(&self, id: DeckId, path: &Path) {
+		let shared = Arc::clone(&self.shared[id.index()]);
+		let load = shared.grab();
+		let at = shared.position();
+		let path = path.to_path_buf();
+		std::thread::spawn(move || match groove(&path, at) {
+			Ok(groove) => shared.offer(load, groove),
+			// Not fatal, and nothing the user could do: the hand scratches silence, and letting
+			// go plays on as before.
+			Err(error) => eprintln!("clecta: no groove to scratch: {error:#}"),
+		});
+	}
+
+	/// The hand lets go (Q98), and the record plays on.
+	pub fn let_go(&self, id: DeckId) {
+		self.shared[id.index()].let_go();
+	}
+
 	/// The same playhead and the rate together, for the rhythm band to read every frame rather
 	/// than on the tick (Q96). Atomics only, so reading them from the GUI thread costs nothing.
 	pub fn clock(&self, id: DeckId) -> &Shared {
@@ -307,6 +328,26 @@ fn decoder(path: &Path) -> Result<Decoder<File>> {
 		.with_seekable(true)
 		.build()
 		.with_context(|| format!("cannot decode {}", path.display()))
+}
+
+/// How far either side of the hand a scratch can reach (Q98): further than the rhythm band's
+/// four seconds, so a drag across the whole band stays inside it at any rate up to 200%.
+const GROOVE: Duration = Duration::from_secs(8);
+
+/// The audio `GROOVE` either side of `at` (Q98): what a hand can scratch through, backwards
+/// included, which a decoder cannot read. A decoder of its own, on a thread of its own, so the
+/// one playing the track is not moved and the audio thread decodes nothing extra.
+pub fn groove(path: &Path, at: Duration) -> Result<Groove> {
+	let mut source = decoder(path)?;
+	let from = at.saturating_sub(GROOVE);
+	source.try_seek(from)?;
+	let rate = f64::from(source.sample_rate().get());
+	let channels = usize::from(source.channels().get());
+	let wanted = (2.0 * GROOVE.as_secs_f64() * rate) as usize * channels;
+	Ok(Groove {
+		start: (from.as_secs_f64() * rate).round() as u64,
+		samples: source.take(wanted).collect(),
+	})
 }
 
 /// How long a file is, without playing it and without decoding it (PLAN §7a).
@@ -408,6 +449,30 @@ pub(crate) mod tests {
 	/// The queues' running times are built entirely out of this answer, so a `None` from a
 	/// file that is perfectly readable would leave every total with a `+` on it and no way to
 	/// tell why.
+	#[test]
+	fn a_groove_starts_exactly_where_it_says_it_does() {
+		// Arrange: twenty seconds at 8 kHz in which every sample says where it is — what lets
+		// a misplaced groove be seen, since a scratch reads it by frame number (Q98).
+		const RATE: u32 = 8_000;
+		let samples: Vec<i16> = (0..RATE * 20).map(|n| (n % 30_000) as i16).collect();
+		let path = std::env::temp_dir().join("clecta-groove-test.wav");
+		std::fs::write(&path, wav(&samples, RATE)).expect("writing the fixture");
+
+		// Act: taken hold of twelve seconds in.
+		let groove = groove(&path, Duration::from_secs(12));
+		let _ = std::fs::remove_file(&path);
+		let groove = groove.expect("a WAV decodes");
+
+		// Assert: eight seconds either side, and its first sample the file's at four seconds —
+		// so frame `start + n` of the groove is frame `start + n` of the file.
+		assert_eq!(groove.start, u64::from(RATE * 4));
+		assert_eq!(groove.samples.len(), RATE as usize * 16);
+		for (n, sample) in groove.samples.iter().take(1_000).enumerate() {
+			let file = samples[RATE as usize * 4 + n];
+			assert_eq!(*sample, f32::from(file) / 32_768.0, "sample {n}");
+		}
+	}
+
 	#[test]
 	fn a_file_can_be_measured_without_being_played() {
 		// Arrange: three seconds of silence, which is a length nothing else could round to.

@@ -266,9 +266,16 @@ where
 			}
 			Event::Mouse(mouse::Event::CursorMoved { position }) => {
 				if let Some(drag) = &mut state.drag {
-					let rate = self.lanes[drag.lane].rate;
-					drag.to = dragged(drag.from, position.x - drag.from_x, bounds.width, rate);
+					let lane = self.lanes[drag.lane];
+					drag.to = dragged(drag.from, position.x - drag.from_x, bounds.width, lane.rate);
 					state.shown[drag.lane] = Some(drag.to);
+					// Straight to the audio thread, not through a message (Q98): a scratch is heard
+					// as the hand moves, and a message per move would rebuild the whole view for
+					// each. The player only listens while its record is under the hand, which the
+					// app decides at the press: a paused one's drag is a cue, and silent.
+					if let Some(clock) = lane.clock {
+						clock.move_hand(drag.to - drag.from);
+					}
 					shell.request_redraw();
 				}
 			}

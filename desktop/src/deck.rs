@@ -328,21 +328,24 @@ impl Deck {
 		}
 	}
 
-	/// A playing player held still by a press on its lane, or let go (Q95): the device pauses
-	/// and plays while the transport goes on saying Playing — the same rule as the slider's
-	/// pause end, and for the same reason: the hand on the lane is the visible reason for the
-	/// silence, and lifting it is the rest of the gesture. Nothing for a player that is not
-	/// playing, or that the slider is already holding at its pause end.
+	/// A playing player's record taken hold of by a press on its lane, or let go (Q95, Q98):
+	/// under the hand it plays what the hand does — still is silent, a drag is a scratch — while
+	/// the transport goes on saying Playing, the same rule as the slider's pause end: the hand
+	/// on the lane is the visible reason for the sound, and lifting it is the rest of the
+	/// gesture. Nothing is taken hold of on a player that is not playing, or that the slider
+	/// is already holding at its pause end. Letting go is unconditional, so a hand can never be
+	/// left on a record whose player stopped playing under it.
 	pub fn held(&self, id: DeckId, on: bool, engine: &Option<Engine>) {
-		if let Some(engine) = engine
-			&& self.is_playing()
+		let Some(engine) = engine else {
+			return;
+		};
+		if !on {
+			engine.let_go(id);
+		} else if self.is_playing()
 			&& self.rate >= RATE_FLOOR
+			&& let Some(track) = &self.track
 		{
-			if on {
-				engine.pause(id);
-			} else {
-				engine.play(id);
-			}
+			engine.grab(id, &track.path);
 		}
 	}
 

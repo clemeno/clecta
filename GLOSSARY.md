@@ -52,9 +52,15 @@ let go, it is back on the slider's rate. Moves the beats, never the slider.
 _Avoid_: pitch bend — with the key lock on, the pitch does not move
 
 **Hold**:
-A press on a playing deck's lane in the rhythm band: the deck is silent and still until the
-release, then plays on from the same place, or from wherever a drag left it. The transport
-stays Playing throughout. A paused deck's lane can be grabbed and dragged the same way.
+A press on a playing deck's lane in the rhythm band: the record is under the hand until the
+release, silent while still and scratched while dragged, then plays on from wherever it was
+left. The transport stays Playing throughout. A paused deck's lane can be grabbed and dragged
+the same way, silently, to cue it.
+
+**Scratch**:
+A playing deck's lane dragged while held: heard as it moves, forwards or backwards, as loud as
+it is fast, played from the groove rather than the decoder.
+_Avoid_: scrub — a paused deck's silent drag is a cue, and only a playing one scratches
 _Avoid_: pause — Pause is the transport button, and a hold does not change the transport
 
 **Varispeed**:
