@@ -31,13 +31,10 @@ pub fn roots() -> Vec<PathBuf> {
 /// The user's home folder, used as the opening view so the browser is not empty on first
 /// run.
 ///
-/// `ponytail:` the environment variable, not a `dirs` crate or `std::env::home_dir`. Two
-/// names cover both targets, and this is the same "plain std" rule `paths.rs` follows
+/// std's own answer rather than a `dirs` crate, the same "plain std" rule `paths.rs` follows
 /// (PLAN §3). Falls back to a root, which is always listable.
 pub fn home() -> PathBuf {
-	std::env::var_os("HOME")
-		.or_else(|| std::env::var_os("USERPROFILE"))
-		.map(PathBuf::from)
+	std::env::home_dir()
 		.filter(|home| home.is_dir())
 		.unwrap_or_else(|| roots().first().cloned().unwrap_or_default())
 }

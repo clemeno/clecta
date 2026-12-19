@@ -103,22 +103,21 @@ before a v0.1 tag is the manual smoke test (§12), end to end, on Windows. §15 
 | `rodio` | 0.23.0 | Audio output, mixing, decoding | Wraps `cpal` (device) + `symphonia` (decode). Default features give flac/mp3/mp4-aac/vorbis/wav; add **`symphonia-mkv`** for `.mkv`/`.webm` |
 | `cpal` | 0.18.2 (via rodio) | OS audio device + callback thread | Not a direct dependency; named here because it owns the real-time thread. Version confirmed by the spike, not guessed |
 | `symphonia` | 0.5.5 (rodio's, named directly) | Container demux + codec decode | Pure Rust. MPL-2.0 — permissive, file-level copyleft; fine to link, and `cargo deny`'s licence allow-list must include it. Named in `Cargo.toml` only so `src/opus.rs` can implement its `Decoder` trait (Q71); still the one version in the tree, its MP4 reader vendored at that version and patched to read edit lists (Q72), and its MP3 and Vorbis decoders vendored to keep what a decode gives past full scale (Q73) |
-| `opus-pure` | 0.2.3 | Opus decoding, for WebM (Q71) | The decoder symphonia 0.5 lacks. Pure Rust, no dependencies, no `build.rs`, BSD-3-Clause; checked against libopus and fuzzed. Its `unsafe` is SIMD kernels chosen at run time |
+| `opus-pure` | 0.2.6 | Opus decoding, for WebM (Q71) | The decoder symphonia 0.5 lacks. Pure Rust, no dependencies, no `build.rs`, BSD-3-Clause; checked against libopus and fuzzed. Its `unsafe` is SIMD kernels chosen at run time |
 | `rfd` | 0.18.0 | Native folder-open dialog | `NSOpenPanel` / Win32. Same crate as cmote |
-| `notify` | 9.0.0-rc.8 | Watching the shown folder (§9) | FSEvents / `ReadDirectoryChangesW` — the OS pushes, nothing polls. CC0-1.0, already on the allow-list, and no `cc` on either target. Added after v1, on the strength of the pane being cheap to redraw. A release candidate, which the user accepted: 9's Windows watcher no longer polls while idle, and delivers read errors it used to drop; it brings `xxhash-rust`, BSL-1.0, already on the list for `clipboard-win` |
-| `redb` | 4.6.0 | The file cache (§11a) | An embedded ACID key/value store in pure Rust, one dependency of its own (`libc` — declarations, not a compilation). MIT OR Apache-2.0, both already on the allow-list, and no `cc` on either target. **SQLite is what this is instead of**: `libsqlite3-sys` compiles C, which is the one thing `deny.toml` bans |
-| `serde` / `serde_json` | 1.0.229 / 1.0.157 | `clecta-data/settings.json` (§11) | `derive` on one small struct. A corrupt file is logged and treated as absent |
-| `anyhow` | 1.0.104 | App-level error handling | Context-rich errors, `?` everywhere |
+| `notify` | 9.0.1 | Watching the shown folder (§9) | FSEvents / `ReadDirectoryChangesW` — the OS pushes, nothing polls. CC0-1.0, already on the allow-list, and no `cc` on either target. Added after v1, on the strength of the pane being cheap to redraw. Taken first as a release candidate, which the user accepted, and on the 9.0.1 release since 2026-12-19: 9's Windows watcher no longer polls while idle, and delivers read errors it used to drop; it brings `xxhash-rust`, BSL-1.0, already on the list for `clipboard-win` |
+| `redb` | 5.0.1 | The file cache (§11a) | An embedded ACID key/value store in pure Rust, one dependency of its own (`libc` — declarations, not a compilation). MIT OR Apache-2.0, both already on the allow-list, and no `cc` on either target. **SQLite is what this is instead of**: `libsqlite3-sys` compiles C, which is the one thing `deny.toml` bans. 5.0's one change to what is stored is the encoding of an `Option` of a string, a bool or a char, which no table here holds, so a cache written by 4.x opens as it is |
+| `serde` / `serde_json` | 1.0.230 / 1.0.157 | `clecta-data/settings.json` (§11) | `derive` on one small struct. A corrupt file is logged and treated as absent |
+| `anyhow` | 1.0.105 | App-level error handling | Context-rich errors, `?` everywhere |
 | `drag` | 2.2.0 | Dragging rows out to Explorer / the Finder (§10, Q92) | Starts an OS drag from the window's raw handle, which iced cannot do: OLE `DoDragDrop` on Windows, an `NSDraggingSession` on macOS. The crate Tauri's drag plugin uses. MIT OR Apache-2.0, plus `dunce` (CC0-1.0) and `windows` 0.52, a third `windows` in the tree, which `deny.toml` warns about rather than refuses. No `cc` on either target |
-| `windows-sys` / `objc2`, `objc2-app-kit`, `objc2-foundation` | 0.61.2 / 0.6.5, 0.3.2, 0.3.2 | Where the pointer is during a drop from outside (§10, Q91) | Target-specific, and at the versions cpal, notify and rfd already resolve, so nothing new compiles. Four Win32 calls and three AppKit messages in `ui/pointer.rs` |
+| `windows-sys` / `objc2`, `objc2-app-kit`, `objc2-foundation` | 0.101.0 / 0.6.5, 0.3.2, 0.3.2 | Where the pointer is during a drop from outside (§10, Q91) | Target-specific, and at the versions notify and smol (Windows) and rfd (macOS) already resolve, so nothing new compiles. Four Win32 calls and three AppKit messages in `ui/pointer.rs` |
 
-Every version above is the **latest stable as of 2026-11-11**, checked against the
-crates.io index rather than remembered. Two are not. `serde_json` was bumped to 1.0.157 on
-2026-12-14 because 1.0.154 carries advisories that fail the `cargo audit` gate; the other
-is transitive and pinned by rodio, which depends on `symphonia ^0.5.5`, so the 0.6 line
-cannot be taken without rodio taking it first. Nothing to do — a `[patch]` override to force it would be a compatibility
-break bought for no feature we need. `notify` 9 exists only as a release candidate, and a
-prerelease is not a version this manifest pins.
+Every version above is the **latest stable as of 2026-12-19**, checked against the
+crates.io index rather than remembered, except one. symphonia is pinned by rodio, which
+depends on `symphonia ^0.5.5`, so the 0.6 line cannot be taken without rodio taking it first.
+Nothing to do — a `[patch]` override to force it would be a compatibility break bought for no
+feature we need. iced 0.14.0 and rodio 0.23.0 are still the latest releases, so every copy in
+`vendor/` still waits for the release its `Cargo.toml` comment names.
 
 **The one surprise, found at build time: iced's `smol` feature is not optional.** §1 says
 there is no async runtime, and no `async fn` of ours exists — but iced's default backend

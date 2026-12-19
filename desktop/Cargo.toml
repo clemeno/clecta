@@ -8,7 +8,7 @@ edition = "2024"
 license = "MIT"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 # GUI (PLAN §6, §9). Default features give the wgpu renderer with a tiny-skia fallback,
 # which is what keeps the "runs on a machine with no GPU driver worth the name" property.
 # `smol` is not a runtime we write against — it is the only way to get a *timer*: iced's
@@ -23,18 +23,18 @@ iced = { version = "0.14.0", features = ["smol", "advanced"] }
 # ReadDirectoryChangesW on Windows — no polling, so nothing runs while nothing changes.
 # Default features are the macOS backend; Windows needs none. Pure Rust on both, so the
 # no-C-toolchain property (PLAN §11) holds.
-notify = "9.0.0-rc.8"
+notify = "9.0.1"
 # The Opus decoder symphonia 0.5 lacks, for the WebM files video sites serve (PLAN Q71,
 # `src/opus.rs`). Pure Rust with no dependencies of its own and no `build.rs`, BSD-3-Clause
 # (on the allow-list), checked against libopus and fuzzed; its `unsafe` is SIMD kernels
 # chosen at run time.
-opus-pure = "0.2.3"
+opus-pure = "0.2.6"
 # `clecta-data/cache.redb` (PLAN §11a): what has already been worked out about a file, so a
 # waveform is scanned once rather than once per launch. An embedded key/value store with one
 # dependency of its own (`libc`, which is declarations rather than C), MIT OR Apache-2.0, and
 # no `cc` on either target — so the no-C-toolchain property (PLAN §11) survives it. SQLite
 # would not have: `libsqlite3-sys` compiles C, which is the one thing `deny.toml` bans.
-redb = "4.6.0"
+redb = "5.0.1"
 # Dragging rows out of the window to Explorer or the Finder (PLAN §10, Q92): iced cannot start
 # an OS drag, and this starts one from the window's raw handle — OLE `DoDragDrop` on Windows,
 # an `NSDraggingSession` on macOS. The crate Tauri's drag plugin is built on, MIT OR
@@ -52,7 +52,7 @@ rfd = "0.18.0"
 rodio = { version = "0.23.0", features = ["symphonia-mkv"] }
 # `clecta-data/settings.json` (PLAN §11). `derive` on one small struct, and JSON because a
 # settings file someone can open in a text editor is a feature, not an accident.
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 # The same symphonia rodio decodes with, named directly only so `src/opus.rs` can implement
 # its `Decoder` trait and build the registry rodio is handed. No features of its own: the
@@ -62,10 +62,10 @@ symphonia = { version = "0.5.5", default-features = false }
 # Where the pointer is while a file from outside is dragged over the window (PLAN §10, Q91):
 # the OS sends the window no moves then, and winit drops the position its drop target is given,
 # so `ui/pointer.rs` asks the OS. Four Win32 calls on Windows and three AppKit messages on macOS,
-# from crates already in the tree at these versions (cpal, notify and rfd use them), so nothing
+# from crates already in the tree at these versions (notify and smol, rfd on macOS), so nothing
 # new is compiled and no C toolchain is asked for (PLAN §11).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = [
+windows-sys = { version = "0.101.0", features = [
 	"Win32_Foundation",
 	"Win32_Graphics_Gdi",
 	"Win32_System_Threading",
