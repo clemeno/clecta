@@ -2538,6 +2538,12 @@ impl Clecta {
 				rate: deck.rate,
 				grid: self.grid(id),
 				playing: deck.is_playing(),
+				// The audio really moving: the hold and the slider's pause end both leave the
+				// transport saying Playing over a paused device (Q95, PLAN §7c).
+				running: deck.is_playing()
+					&& self.holding != Some(id)
+					&& deck.rate >= deck::RATE_FLOOR,
+				clock: self.engine.as_ref().map(|engine| engine.clock(id)),
 			}
 		};
 		let label = |id: DeckId| {

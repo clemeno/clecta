@@ -3364,10 +3364,24 @@ silence, and lifting it ends the gesture. The widget reports the press only (`la
 the lane, split at the middle of the gap); the release is the app's global listener, the one
 that already ends a drag and a nudge, because a release off the band is still the end.
 
-`ponytail:` the band moves when the playhead does, which is the 20 Hz tick (§4). It scrolls in
-steps of about seven pixels at a thousand-pixel width. That is readable, and the beats line up at
-every step. A faster tick while something plays is the upgrade, if the steps ever bother anyone.
-Its price is a whole `view` per frame.
+**The band moves every frame the screen shows** (Q96), not on the 20 Hz tick (§4). The tick
+moved it in steps of about seven pixels at a thousand-pixel width, and they bothered the user.
+A faster tick would have rebuilt the whole `view` per frame. Instead the widget animates
+itself: it reads each frame's `RedrawRequested` and asks for the next one while a lane runs.
+That is a redraw only, and the app's `view` is not rebuilt for it. Each frame it reads the
+player's playhead and rate straight from the engine's atomics (`Engine::clock`), not from the
+tick.
+
+Those readings come in steps: the audio thread publishes once per 1024 samples, or once per
+23 ms stretch block, measured on Windows at up to 48 ms of file at the 208% a held nudge
+reaches, and up to 32 ms apart. Drawn as read, they stutter too. So `follow` moves the drawn
+playhead on at the live rate each frame, which is smooth, and pulls it onto the reading with a
+150 ms time constant, which keeps it accurate. Simulated at 150% and 60 frames a second, no
+frame moves more than 2 ms of file off the rate, a quarter of a pixel, and the drawn playhead
+never strays more than one published step from the true one. A gap past 100 ms, such as a
+seek, a load or a held lane let go, is a jump rather than a glide. So is a frame too long after
+the last to predict from. A lane that is not running, whether paused, held or at the slider's
+pause end, is drawn where the reading says.
 
 ---
 
@@ -3480,6 +3494,7 @@ decided.
 | Q93 | Whether a player can match the other's tempo in one press | **Yes — a Sync. button per player, beside `100%`. The user asked for it (2026-12-19).** It sets this rate to the other's corrected tempo × its rate ÷ this track's corrected tempo, through the slider's own `RateChanged`. Dead when either tempo is unknown or the answer falls outside the slider's travel, which includes under `RATE_FLOOR`, a pause rather than a match. **Tempo only and once:** no beat alignment, and nothing follows the other slider afterwards. Both are larger features, and nobody asked for them. No ×2/÷2 guessing either: an octave-wrong tempo is fixed in the tempo editor (§14d), and Sync. then uses the fix | §7c |
 | Q94 | How the beats of the two players are lined up by hand | **Sync. lines up the beats while both play, and two held nudges, `«` and `»`, bend the rate 4% for the rest. The user asked for it (2026-12-19).** Revisits Q93's "tempo only": once the tempo matched, nothing could move a track by a fraction of a beat. The strip's click moves in steps of hundreds of milliseconds, and the slider in 1% steps. Sync. now also seeks at most half a beat, to the place on its grid that is as far through a beat as the other track is, with both playheads read from the engine at the press. Beats only, since the downbeat is a guess (§14f). The seek's latency is not compensated, and is unmeasured. A nudge bends only what the engine is told (`Deck::bent`), never the slider or the saved rate, and the global release listener ends it wherever the pointer is let go. Rejected: a sync that keeps following the other player, which needs a leader and rules for it; a Play that waits for the next beat, which needs timing inside the audio thread; and a finer slider, which Sync. and the nudges make unnecessary | §7c, §14f |
 | Q95 | Whether a player can be held still by hand | **Yes — a press on its lane in the rhythm band pauses its audio, and the release plays it on from there. The user asked for it (2026-12-19).** The record held under a hand: let go on the other track's beat and it starts in phase. Only a playing player's lane, with the cursor a hand over it. The transport says Playing throughout, as at the slider's pause end. The band reports the press, and the global release listener that ends drags and nudges ends this too, wherever the pointer is | §14f, §7c |
+| Q96 | How the rhythm band moves | **Every frame the screen shows, on its own, smooth yet on the audio's own playhead. The user asked for it (2026-12-19), the steps of the 20 Hz tick having stuttered.** The widget handles `RedrawRequested` and asks for the next frame while a lane runs, so the app's `view` is not rebuilt per frame. Each frame it reads the playhead and the rate from the engine's atomics (`Engine::clock`). `follow` moves the drawn playhead on at that rate and pulls it onto the reading with a 150 ms time constant. A gap past 100 ms is a jump. The readings come in steps of up to 48 ms of file, measured on a real device, and the simulated result moves no frame more than a quarter of a pixel off the rate. The player strips below still move on the tick: the band is where beats are compared | §14f, §4 |
 
 Nothing is open. Q5 and Q6 were the two the plan deliberately left for a compiler to
 answer; both were settled by a throwaway spike, which is now deleted — what it proved

@@ -11,17 +11,22 @@
 //! That is the whole point of the band — two tracks at different tempi, matched with the rate
 //! sliders, show matched spacing here — and it is why `Lane` carries the rate.
 //!
-//! A picture, drawn with the strip's `fill_quad` (`ui/waveform.rs`), and one gesture and no
-//! state: a press on a playing lane holds that player still, like a hand on a record (Q95). The
-//! release is the app's to catch, wherever the pointer has gone by then.
+//! A picture, drawn with the strip's `fill_quad` (`ui/waveform.rs`), and one gesture: a press
+//! on a playing lane holds that player still, like a hand on a record (Q95). The release is the
+//! app's to catch, wherever the pointer has gone by then.
+//!
+//! It moves on its own, every frame the screen shows, rather than on the app's 20 Hz tick
+//! (Q96): the one state it keeps is where each lane's playhead was last drawn, see `follow`.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer;
-use iced::advanced::widget::{Tree, Widget};
+use iced::advanced::widget::{Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell};
-use iced::{Element, Event, Length, Rectangle, Size, Theme, mouse};
+use iced::{Element, Event, Length, Rectangle, Size, Theme, mouse, window};
+
+use crate::stretch::Shared;
 
 use crate::deck::DeckId;
 use crate::waveform::RHYTHM_STEP;
@@ -74,18 +79,59 @@ pub struct Grid {
 pub struct Lane<'a> {
 	/// The loudness every `RHYTHM_STEP`, empty for an empty player or a scan still running.
 	pub envelope: &'a [u8],
+	/// The playhead as of the last tick, drawn when there is no `clock` to read.
 	pub position: Duration,
 	/// The player's rate slider: how many seconds of file pass in one second of output.
 	pub rate: f32,
 	pub grid: Option<Grid>,
 	/// The player is playing, so a press can hold it (Q95).
 	pub playing: bool,
+	/// The audio is actually running — playing, and neither held nor at the slider's pause
+	/// end — so the drawn playhead moves between readings (Q96).
+	pub running: bool,
+	/// The player's live playhead and rate, read every frame (Q96). `None` with no device.
+	pub clock: Option<&'a Shared>,
 }
 
 /// Both lanes, Player 1 above Player 2, and what a press on one says.
 struct Band<'a, Message> {
 	lanes: [Lane<'a>; 2],
 	on_hold: Box<dyn Fn(DeckId) -> Message + 'a>,
+}
+
+/// What the band remembers between frames (Q96): when the last one was, and where each lane's
+/// playhead was drawn in it, in the file's seconds.
+#[derive(Default)]
+struct State {
+	frame: Option<Instant>,
+	shown: [Option<f64>; 2],
+}
+
+/// How fast a drawn playhead is pulled onto the audio's own (Q96), as a time constant. The
+/// audio thread publishes its playhead in steps of 12 to 23 ms; at 150 ms each step is a
+/// fifth of a millisecond on screen, while an error still halves in about a tenth of a second.
+const TAU: f64 = 0.15;
+
+/// A gap between the drawn playhead and the audio's past which it jumps rather than glides, in
+/// the file's seconds: a seek, a load, a held lane let go. Above the largest step the audio
+/// thread publishes in — a 23 ms block at the 208% a held nudge reaches, about 48 ms, which is
+/// what a real device on Windows measured (2026-12-19: 48.3 ms, never more than 32 ms apart).
+const SNAP: f64 = 0.1;
+
+/// One frame of a running lane's drawn playhead (Q96): `dt` seconds after it was drawn at
+/// `shown`, with the audio's own playhead now at `heard` and running at `rate`.
+///
+/// It moves at the rate first — that is what makes it smooth, since the audio's playhead only
+/// moves in steps — and is then pulled a little onto `heard`, by how much of `TAU` the frame
+/// took, which is what keeps it accurate. A gap past `SNAP`, or a frame too long after the
+/// last to predict from, is a jump instead.
+fn follow(shown: f64, heard: f64, rate: f64, dt: f64) -> f64 {
+	let predicted = shown + dt * rate;
+	let error = heard - predicted;
+	if !(0.0..=SNAP).contains(&dt) || error.abs() > SNAP {
+		return heard;
+	}
+	predicted + error * (1.0 - (-dt / TAU).exp())
 }
 
 /// The band, ready to drop into the layout.
@@ -120,11 +166,22 @@ where
 		Size::new(Length::Fill, Length::Fixed(HEIGHT))
 	}
 
+	fn tag(&self) -> tree::Tag {
+		tree::Tag::of::<State>()
+	}
+
+	fn state(&self) -> tree::State {
+		tree::State::new(State::default())
+	}
+
 	/// A left press on a playing lane holds its player (Q95). The press only: the release that
 	/// lets go is caught by the app, because the pointer can be anywhere by then.
+	///
+	/// And each frame, the lanes' playheads moved on (Q96), and the next frame asked for while
+	/// either runs. Only a redraw: the app's `view` is not rebuilt for it.
 	fn update(
 		&mut self,
-		_tree: &mut Tree,
+		tree: &mut Tree,
 		event: &Event,
 		layout: Layout<'_>,
 		cursor: mouse::Cursor,
@@ -133,6 +190,34 @@ where
 		shell: &mut Shell<'_, Message>,
 		_viewport: &Rectangle,
 	) {
+		if let Event::Window(window::Event::RedrawRequested(now)) = event {
+			let state = tree.state.downcast_mut::<State>();
+			let dt = state.frame.map_or(f64::INFINITY, |then| {
+				now.saturating_duration_since(then).as_secs_f64()
+			});
+			state.frame = Some(*now);
+			for (lane, shown) in self.lanes.iter().zip(&mut state.shown) {
+				let heard = lane
+					.clock
+					.map_or(lane.position, Shared::position)
+					.as_secs_f64();
+				*shown = Some(match (*shown, lane.clock) {
+					(Some(was), Some(clock)) if lane.running => {
+						follow(was, heard, f64::from(clock.rate()), dt)
+					}
+					_ => heard,
+				});
+			}
+			if self
+				.lanes
+				.iter()
+				.any(|lane| lane.running && lane.clock.is_some())
+			{
+				shell.request_redraw();
+			}
+			return;
+		}
+
 		let bounds = layout.bounds();
 		if let Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) = event
 			&& let Some(at) = cursor.position_over(bounds)
@@ -170,7 +255,7 @@ where
 
 	fn draw(
 		&self,
-		_tree: &Tree,
+		tree: &Tree,
 		renderer: &mut Renderer,
 		theme: &Theme,
 		_style: &renderer::Style,
@@ -192,11 +277,13 @@ where
 			);
 		};
 
+		let shown = tree.state.downcast_ref::<State>().shown;
 		for (index, lane) in self.lanes.iter().enumerate() {
 			let top = bounds.y + index as f32 * (LANE + GAP);
 			let middle = top + LANE / 2.0;
 			let rate = f64::from(lane.rate).max(MIN_RATE);
-			let position = lane.position.as_secs_f64();
+			// Where `update` last moved it to, or the tick's before the first frame has been.
+			let position = shown[index].unwrap_or(lane.position.as_secs_f64());
 			// Where a moment of the file is drawn, in pixels from the band's left edge.
 			let place = |time: f64| centre as f64 + (time - position) / rate * per_second;
 
@@ -417,6 +504,47 @@ mod tests {
 	}
 
 	#[test]
+	fn the_drawn_playhead_moves_smoothly_and_stays_on_the_heard_one() {
+		// Arrange: a player at 150% with the key lock on, whose audio thread publishes its
+		// playhead once per 23 ms block — 34.5 ms of file a step — drawn at 60 frames a second.
+		// The two beat against each other, which is the stutter this is for.
+		let (rate, step, dt) = (1.5, 0.023 * 1.5, 1.0 / 60.0);
+		let heard = |t: f64| (t * rate / step).floor() * step;
+		let mut shown = heard(0.0);
+		let mut worst_step = 0.0_f64;
+		let mut worst_gap = 0.0_f64;
+
+		// Act: three seconds of frames, the first one left to settle.
+		for frame in 1..180 {
+			let t = f64::from(frame) * dt;
+			let was = shown;
+			shown = follow(shown, heard(t), rate, dt);
+			if t > 1.0 {
+				worst_step = worst_step.max((shown - was - dt * rate).abs());
+				worst_gap = worst_gap.max((shown - t * rate).abs());
+			}
+		}
+
+		// Assert: every frame moves within 2 ms of file of the frame before — a quarter of a
+		// pixel at a thousand pixels wide — where the steps it reads are 34.5 ms. And it never
+		// strays from the true playhead by more than one of those steps, which is how far the
+		// published one already lags.
+		assert!(
+			worst_step < 0.002,
+			"a frame moved {worst_step:.4} s off the rate"
+		);
+		assert!(worst_gap < step, "{worst_gap:.4} s from the true playhead");
+
+		// A seek is a jump, not a glide, and so is a frame too long after the last to predict.
+		assert_eq!(follow(10.0, 12.0, 1.0, dt), 12.0, "a seek");
+		assert_eq!(
+			follow(10.0, 10.5, 1.0, 0.5),
+			10.5,
+			"a frame half a second late"
+		);
+	}
+
+	#[test]
 	fn a_press_holds_the_lane_it_lands_on_and_only_a_playing_one() {
 		// Arrange: Player 1 playing, Player 2 not.
 		let lane = |playing| Lane {
@@ -425,6 +553,8 @@ mod tests {
 			rate: 1.0,
 			grid: None,
 			playing,
+			running: playing,
+			clock: None,
 		};
 		let lanes = [lane(true), lane(false)];
 

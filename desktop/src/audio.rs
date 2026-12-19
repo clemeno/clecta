@@ -262,6 +262,12 @@ impl Engine {
 		self.shared[id.index()].position()
 	}
 
+	/// The same playhead and the rate together, for the rhythm band to read every frame rather
+	/// than on the tick (Q96). Atomics only, so reading them from the GUI thread costs nothing.
+	pub fn clock(&self, id: DeckId) -> &Shared {
+		&self.shared[id.index()]
+	}
+
 	/// Whether the queue has run out — the only end-of-track signal there is. Meaningful
 	/// only for a player that has been given a track.
 	pub fn finished(&self, id: DeckId) -> bool {
