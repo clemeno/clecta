@@ -51,6 +51,11 @@ One of the two buttons after Sync, `«` and `»`: held, the deck runs 4% slower 
 let go, it is back on the slider's rate. Moves the beats, never the slider.
 _Avoid_: pitch bend — with the key lock on, the pitch does not move
 
+**Hold**:
+A press on a playing deck's lane in the rhythm band: the deck is silent and still until the
+release, then plays on from the same place. The transport stays Playing throughout.
+_Avoid_: pause — Pause is the transport button, and a hold does not change the transport
+
 **Varispeed**:
 The rate with the key lock off: the track plays faster or slower and its pitch moves with
 it, like a record.

@@ -11,16 +11,19 @@
 //! That is the whole point of the band — two tracks at different tempi, matched with the rate
 //! sliders, show matched spacing here — and it is why `Lane` carries the rate.
 //!
-//! A picture and nothing else: no events, no state, the same three methods the strip began
-//! with (`ui/waveform.rs`), drawn with the same `fill_quad`.
+//! A picture, drawn with the strip's `fill_quad` (`ui/waveform.rs`), and one gesture and no
+//! state: a press on a playing lane holds that player still, like a hand on a record (Q95). The
+//! release is the app's to catch, wherever the pointer has gone by then.
 
 use std::time::Duration;
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer;
 use iced::advanced::widget::{Tree, Widget};
-use iced::{Element, Length, Rectangle, Size, Theme, mouse};
+use iced::advanced::{Clipboard, Shell};
+use iced::{Element, Event, Length, Rectangle, Size, Theme, mouse};
 
+use crate::deck::DeckId;
 use crate::waveform::RHYTHM_STEP;
 
 /// The band's height: two lanes and the gap between them.
@@ -75,16 +78,33 @@ pub struct Lane<'a> {
 	/// The player's rate slider: how many seconds of file pass in one second of output.
 	pub rate: f32,
 	pub grid: Option<Grid>,
+	/// The player is playing, so a press can hold it (Q95).
+	pub playing: bool,
 }
 
-/// Both lanes, Player 1 above Player 2.
-struct Band<'a> {
+/// Both lanes, Player 1 above Player 2, and what a press on one says.
+struct Band<'a, Message> {
 	lanes: [Lane<'a>; 2],
+	on_hold: Box<dyn Fn(DeckId) -> Message + 'a>,
 }
 
 /// The band, ready to drop into the layout.
-pub fn view<'a, Message: 'a>(lanes: [Lane<'a>; 2]) -> Element<'a, Message> {
-	Element::new(Band { lanes })
+pub fn view<'a, Message: 'a>(
+	lanes: [Lane<'a>; 2],
+	on_hold: impl Fn(DeckId) -> Message + 'a,
+) -> Element<'a, Message> {
+	Element::new(Band {
+		lanes,
+		on_hold: Box::new(on_hold),
+	})
+}
+
+/// The lane under a point `y` pixels down from the band's top: the upper one to the middle of
+/// the gap, the lower one past it. `None` for a lane whose player is not playing, which a press
+/// could not hold.
+fn lane_at(lanes: &[Lane<'_>; 2], y: f32) -> Option<DeckId> {
+	let index = usize::from(y >= LANE + GAP / 2.0);
+	lanes[index].playing.then_some(DeckId::ALL[index])
 }
 
 /// The colours are roles from the palette, like the strip's — and the same roles where the
@@ -92,12 +112,51 @@ pub fn view<'a, Message: 'a>(lanes: [Lane<'a>; 2]) -> Element<'a, Message> {
 /// `secondary`, the playhead in `danger`. A beat tick is the background's stronger shade, at
 /// the lane's edges and under the music; a bar line is the text colour at half strength, over
 /// it — checked on a screenshot, where a bar line drawn under the music read as a beat tick.
-impl<Message, Renderer> Widget<Message, Theme, Renderer> for Band<'_>
+impl<Message, Renderer> Widget<Message, Theme, Renderer> for Band<'_, Message>
 where
 	Renderer: renderer::Renderer,
 {
 	fn size(&self) -> Size<Length> {
 		Size::new(Length::Fill, Length::Fixed(HEIGHT))
+	}
+
+	/// A left press on a playing lane holds its player (Q95). The press only: the release that
+	/// lets go is caught by the app, because the pointer can be anywhere by then.
+	fn update(
+		&mut self,
+		_tree: &mut Tree,
+		event: &Event,
+		layout: Layout<'_>,
+		cursor: mouse::Cursor,
+		_renderer: &Renderer,
+		_clipboard: &mut dyn Clipboard,
+		shell: &mut Shell<'_, Message>,
+		_viewport: &Rectangle,
+	) {
+		let bounds = layout.bounds();
+		if let Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) = event
+			&& let Some(at) = cursor.position_over(bounds)
+			&& let Some(id) = lane_at(&self.lanes, at.y - bounds.y)
+		{
+			shell.publish((self.on_hold)(id));
+			shell.capture_event();
+		}
+	}
+
+	/// A hand over a lane that can be held, and nothing over one that cannot.
+	fn mouse_interaction(
+		&self,
+		_tree: &Tree,
+		layout: Layout<'_>,
+		cursor: mouse::Cursor,
+		_viewport: &Rectangle,
+		_renderer: &Renderer,
+	) -> mouse::Interaction {
+		let bounds = layout.bounds();
+		match cursor.position_over(bounds) {
+			Some(at) if lane_at(&self.lanes, at.y - bounds.y).is_some() => mouse::Interaction::Grab,
+			_ => mouse::Interaction::None,
+		}
 	}
 
 	fn layout(
@@ -354,6 +413,29 @@ mod tests {
 				(2.75, false),
 				(3.25, true),
 			]
+		);
+	}
+
+	#[test]
+	fn a_press_holds_the_lane_it_lands_on_and_only_a_playing_one() {
+		// Arrange: Player 1 playing, Player 2 not.
+		let lane = |playing| Lane {
+			envelope: &[],
+			position: Duration::ZERO,
+			rate: 1.0,
+			grid: None,
+			playing,
+		};
+		let lanes = [lane(true), lane(false)];
+
+		// Act / Assert: the upper lane down to the middle of the gap, the lower one past it —
+		// which is not playing, so a press there holds nothing.
+		assert_eq!(lane_at(&lanes, 0.0), Some(DeckId::One));
+		assert_eq!(lane_at(&lanes, LANE + GAP / 2.0 - 0.5), Some(DeckId::One));
+		assert_eq!(lane_at(&lanes, LANE + GAP / 2.0), None);
+		assert_eq!(
+			lane_at(&[lane(false), lane(true)], HEIGHT - 1.0),
+			Some(DeckId::Two)
 		);
 	}
 

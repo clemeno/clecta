@@ -328,6 +328,24 @@ impl Deck {
 		}
 	}
 
+	/// A playing player held still by a press on its lane, or let go (Q95): the device pauses
+	/// and plays while the transport goes on saying Playing — the same rule as the slider's
+	/// pause end, and for the same reason: the hand on the lane is the visible reason for the
+	/// silence, and lifting it is the rest of the gesture. Nothing for a player that is not
+	/// playing, or that the slider is already holding at its pause end.
+	pub fn held(&self, id: DeckId, on: bool, engine: &Option<Engine>) {
+		if let Some(engine) = engine
+			&& self.is_playing()
+			&& self.rate >= RATE_FLOOR
+		{
+			if on {
+				engine.pause(id);
+			} else {
+				engine.play(id);
+			}
+		}
+	}
+
 	/// The key lock flipped (PLAN §7c): remember it, and hand the tempo job to whichever
 	/// side now owns it — the wrapper's stretch under the lock, the speed stage without.
 	/// The same pairing as `rated`, for the same reason.

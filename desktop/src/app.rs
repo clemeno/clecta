@@ -192,6 +192,8 @@ pub enum Message {
 	Synced(DeckId),
 	/// A nudge pressed (Q94): the audio runs at the slider's rate times this until the release.
 	Nudged(DeckId, f32),
+	/// A press on a player's lane in the rhythm band (Q95): held still until the release.
+	Held(DeckId),
 	/// The **MT/KL** switch beside it (PLAN §7c): on, the slider changes the tempo alone
 	/// and the key stays put.
 	KeyLockToggled(DeckId, bool),
@@ -416,6 +418,8 @@ pub struct Clecta {
 	/// is caught by the same global listener as a drag's, which needs to know whose rate to
 	/// give back.
 	nudging: Option<DeckId>,
+	/// The player held still by a press on its lane in the band (Q95), let go the same way.
+	holding: Option<DeckId>,
 	/// The vertical split, so the fold button can find it. `None` while folded, because
 	/// closing the tree pane destroys the split with it (PLAN §6).
 	tree_split: Option<pane_grid::Split>,
@@ -664,6 +668,7 @@ impl Clecta {
 			decks_height: settings.decks_height,
 			decks_drag: false,
 			nudging: None,
+			holding: None,
 			tree_split: Some(tree_split),
 			tree_ratio: TREE_RATIO,
 			window: settings.window,
@@ -899,6 +904,11 @@ impl Clecta {
 			Message::Nudged(id, bend) => {
 				self.decks[id.index()].bent(id, bend, &self.engine);
 				self.nudging = Some(id);
+			}
+
+			Message::Held(id) => {
+				self.decks[id.index()].held(id, true, &self.engine);
+				self.holding = Some(id);
 			}
 
 			Message::KeyLockToggled(id, on) => {
@@ -1542,10 +1552,14 @@ impl Clecta {
 			Message::DragReleased => {
 				// One release ends both drags, because a release is a release: the divider
 				// needs no listener of its own, and `gestures` already takes every one. A held
-				// nudge too (Q94): let go anywhere, the rate is the slider's again.
+				// nudge too (Q94): let go anywhere, the rate is the slider's again. And a held
+				// lane (Q95): let go anywhere, it plays on from where it was held.
 				self.decks_drag = false;
 				if let Some(id) = self.nudging.take() {
 					self.decks[id.index()].bent(id, 1.0, &self.engine);
+				}
+				if let Some(id) = self.holding.take() {
+					self.decks[id.index()].held(id, false, &self.engine);
 				}
 
 				match self.drag.release() {
@@ -2523,6 +2537,7 @@ impl Clecta {
 				position: deck.position,
 				rate: deck.rate,
 				grid: self.grid(id),
+				playing: deck.is_playing(),
 			}
 		};
 		let label = |id: DeckId| {
@@ -2534,7 +2549,7 @@ impl Clecta {
 		container(
 			row![
 				column![label(DeckId::One), label(DeckId::Two)].spacing(ui::rhythm::GAP),
-				ui::rhythm::view([lane(DeckId::One), lane(DeckId::Two)]),
+				ui::rhythm::view([lane(DeckId::One), lane(DeckId::Two)], Message::Held),
 			]
 			.spacing(BAND_PADDING),
 		)
