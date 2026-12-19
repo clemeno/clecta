@@ -93,6 +93,7 @@ pub enum Emphasis {
 pub struct FrameHeader {
     pub version: MpegVersion,
     pub layer: MpegLayer,
+    #[allow(dead_code)] // clecta patch: unread upstream too; a path dependency shows the lint.
     pub bitrate: u32,
     pub sample_rate: u32,
     pub sample_rate_idx: usize,

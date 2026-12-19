@@ -104,7 +104,9 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 # 0.5.5, with the one line in each that flattened every decoded sample at full scale taken out
 # (`src/synthesis.rs`, `src/dsp.rs`): a lossy decode past full scale is the music as mastered,
 # which a fader or the limiter on the mix brings down rather than flattening, as AAC and Opus
-# already were (PLAN Q73). All MPL-2.0, so the modified source must be offered with a binary,
+# already were (PLAN Q73). The MP3 one also allows `dead_code` on a header field nothing reads
+# (`src/common.rs`): a crate from the registry has its lints capped, and a path one prints
+# them on every build. All MPL-2.0, so the modified source must be offered with a binary,
 # and `vendor/` is it (PLAN §12).
 # `ponytail:` vendored copies to carry a few hundred lines. rodio's can go the day a release
 # fixes Q69, Q72 and Q86 (the MP4 and WebM tests and the format probe will say) and decodes Opus or

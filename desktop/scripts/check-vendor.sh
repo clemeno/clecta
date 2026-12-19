@@ -62,7 +62,7 @@ vendored() {
 
 vendored rodio 0.23.0 src/decoder/symphonia.rs
 vendored symphonia-format-isomp4 0.5.5 src/demuxer.rs src/atoms/elst.rs
-vendored symphonia-bundle-mp3 0.5.5 src/synthesis.rs
+vendored symphonia-bundle-mp3 0.5.5 src/synthesis.rs src/common.rs
 vendored symphonia-codec-vorbis 0.5.5 src/dsp.rs
 vendored block 0.1.6 src/lib.rs
 
