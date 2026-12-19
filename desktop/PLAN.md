@@ -1036,11 +1036,30 @@ so a slider left at its pause end comes back paused instead of playing.
 
 **Sync.** (Q93) sits beside the `100%` button, one per player, and moves this player's slider
 so its tempo is the other's as heard: the other's corrected tempo times the other's rate,
-divided by this track's own corrected tempo. It sends the slider's own `RateChanged`, so the
-pause rule, the persistence and the engine call above are the slider's and nothing new. It is
-dead, not guessing, when either tempo is unknown or the answer is a rate the slider does not
+divided by this track's own corrected tempo. It goes through `Deck::rated` like the slider, so
+the pause rule, the persistence and the engine call above are the slider's and nothing new. It
+is dead, not guessing, when either tempo is unknown or the answer is a rate the slider does not
 have — past 200%, or under `RATE_FLOOR`, which would pause this player rather than match the
-other. Once per press: it does not follow the other slider afterwards, and it lines up no beats.
+other. Once per press: it does not follow the other slider afterwards.
+
+**While both play, it lines up the beats too** (Q94): one seek, to the place nearest the
+playhead that is as far through its beat as the other track is through its own — the beat grid
+the rhythm band draws (§14f), so never more than half a beat away. Both playheads are read from
+the engine at the press rather than from the last tick, which can be 50 ms old. Beats, not
+bars: which beat starts a bar is a guess, and a bar out by one is a nudge nobody can make. The
+flow it is for, with no headphone cue (§14): start the incoming track with the crossfader on
+the other side, press Sync., watch the ticks meet in the band, then fade across — the jump is
+never heard. `ponytail:` the seek's own latency is not compensated, so the other track has moved
+on by however long the decoder took to land; a few milliseconds on a file that seeks directly,
+unmeasured. Measuring the slip after the seek and correcting it once is the upgrade if it shows.
+
+**The nudges, `«` and `»`** (Q94), sit after Sync. Held, the player runs 4% slower or faster;
+let go, it is back on the slider's rate. That is what is left after a Sync., a drift over a
+long blend, and every track the detector got wrong or found no tempo in. The bend goes to the
+engine alone (`Deck::bent`): the slider, its readout and the saved rate never move, because a
+nudge is a hand on the record, not a new setting. A `mouse_area` rather than a `button`, which
+reports its click on the release, and the release is caught by the same global listener as a
+drag's — let go anywhere, the rate comes back. Dead while the player is not playing.
 
 ---
 
@@ -3449,6 +3468,7 @@ decided.
 | Q91 | Whether a drop from outside can be aimed at a player or a queue row | **Yes — by asking the OS where the pointer is, which §10 said clecta could not do. The user asked for it (2026-12-18).** §10 was right that winit throws the drop's position away. It was wrong that nothing local could recover it: the pointer's position is one OS call away at any moment. `ui::pointer::os_cursor` asks it: on Windows four Win32 calls, filtered to a window of this process and scaled by its DPI; on macOS three AppKit messages, from `windowWithWindowNumber`, which knows only this app's windows. While files hover, the root widget asks every 33 ms, booking its own redraw because the OS sends the window nothing during the drag, and passes the answer down as the cursor. iced 0.14's `mouse_area` re-tests enter and leave on any event whose cursor changed, so the in-app drag's targets (players, queue rows, queue edges) aim an OS drop unchanged. They become targets while files hover (`Drag::is_aiming`), not only while a drag is armed. The widget now publishes the dropped file too, *after* its children have seen the release point, so the target is known before the drop. The subscription could not promise that order. `Drag::over` is heard only while something is aimed, and files leaving the window take the hover with them. Otherwise a target reporting the stale cursor after the drop would leave a hover for the next plain click to land on. Released over nothing, the drop still goes to the idle player, and the ring says so. The dependencies are `windows-sys` and `objc2-app-kit`, at the versions cpal, notify and rfd already pull in, so nothing new compiles. The macOS half is checked by `clippy --target x86_64-apple-darwin` and has not run | §10, §6, §14 |
 | Q92 | How a drag leaves the window | **The pointer crossing the window's edge with rows carried hands them to the OS as a copy. The user asked for it (2026-12-18).** iced cannot start an OS drag, which is why §14 deferred this. The `drag` crate can: it starts one from the window's raw handle, which `window::run` lends for the length of a closure, with OLE `DoDragDrop` on Windows and an `NSDraggingSession` on macOS. It is the crate Tauri's drag plugin uses. The root widget reports the edge: `CursorLeft`, or a move outside the viewport, because Windows keeps sending moves while the button holds the capture. It reports once per exit, and `Drag::leave` hands over what was carried and clears the hover and the edge as a release would. The release then happens in another app, and this one never hears it. **Always a copy**, from a queue too: a move would have to wait for the other app's answer, and a drop that lands nowhere must not empty a queue. So a drag that slips out of the window by a pixel and comes back is a drop from outside on its return. Aimed, it lands where it is let go, but as a copy, so a reorder that slipped out leaves the track in its old place too. `DoDragDrop` blocks the event loop until the drop, so on Windows the window does not redraw while the drag is out. macOS needs a valid PNG for the drag image, so `assets/drag.png` is a 48×48 tile embedded in the binary. The macOS half compiles under `clippy --target x86_64-apple-darwin` and has not run | §10, §14 |
 | Q93 | Whether a player can match the other's tempo in one press | **Yes — a Sync. button per player, beside `100%`. The user asked for it (2026-12-19).** It sets this rate to the other's corrected tempo × its rate ÷ this track's corrected tempo, through the slider's own `RateChanged`. Dead when either tempo is unknown or the answer falls outside the slider's travel, which includes under `RATE_FLOOR`, a pause rather than a match. **Tempo only and once:** no beat alignment, and nothing follows the other slider afterwards. Both are larger features, and nobody asked for them. No ×2/÷2 guessing either: an octave-wrong tempo is fixed in the tempo editor (§14d), and Sync. then uses the fix | §7c |
+| Q94 | How the beats of the two players are lined up by hand | **Sync. lines up the beats while both play, and two held nudges, `«` and `»`, bend the rate 4% for the rest. The user asked for it (2026-12-19).** Revisits Q93's "tempo only": once the tempo matched, nothing could move a track by a fraction of a beat. The strip's click moves in steps of hundreds of milliseconds, and the slider in 1% steps. Sync. now also seeks at most half a beat, to the place on its grid that is as far through a beat as the other track is, with both playheads read from the engine at the press. Beats only, since the downbeat is a guess (§14f). The seek's latency is not compensated, and is unmeasured. A nudge bends only what the engine is told (`Deck::bent`), never the slider or the saved rate, and the global release listener ends it wherever the pointer is let go. Rejected: a sync that keeps following the other player, which needs a leader and rules for it; a Play that waits for the next beat, which needs timing inside the audio thread; and a finer slider, which Sync. and the nudges make unnecessary | §7c, §14f |
 
 Nothing is open. Q5 and Q6 were the two the plan deliberately left for a compiler to
 answer; both were settled by a throwaway spike, which is now deleted — what it proved

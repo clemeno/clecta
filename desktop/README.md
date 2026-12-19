@@ -237,9 +237,13 @@ cargo build --release --target x86_64-apple-darwin
   position it keeps is in the output's timeline rather than the file's, so the app reads the input
   itself and the strip stays truthful at any rate (PLAN §7c).
 - **Sync.** Beside each `100%` button, it sets that player's rate so its tempo matches the
-  other player's as heard. It works once per press and lines up no beats. It is greyed out
+  other player's as heard. While both play, it also seeks at most half a beat so the beats
+  land together, which the rhythm band then shows. It works once per press. It is greyed out
   until both tempos are known, and when the match would need a rate the slider does not have
-  (PLAN §7c, Q93).
+  (PLAN §7c, Q93, Q94).
+- **Nudges, `«` and `»`.** Held, the player runs 4% slower or faster; let go, it is back on
+  the slider's rate, which never moves. For what Sync. leaves, drift, and tracks with no
+  tempo found (PLAN §7c, Q94).
 - **MT/KL — master tempo / key lock.** The checkbox beside the slider changes what it means:
   off, varispeed — the pitch moves with the speed, like a record; on, the tempo moves alone and
   the key stays put. A hand-written WSOLA time-stretch in the same wrapper, ~150 lines and no
@@ -345,7 +349,7 @@ cargo build --release
 | `focus.rs` | which list the two keys mean: the files pane until a queue row is pressed, ⌘A filling the focused list and leaving the other three empty, and Escape emptying the focused one while three stay selected — a set built in one list surviving a look at another |
 | `fsio.rs` | the recursive walk: media at every depth and nothing that is not media, in the pane's own order, with an unreadable root an error and an unreadable folder deeper down skipped in silence; and what a drop from outside holds to play — its files and everything under its folders, sorted whole so an album dragged by a middle track still starts at its first, a track dropped with its own folder once, non-media counted rather than played |
 | `ui/waveform.rs` | the strip's geometry — the scanning band sliding in and out rather than appearing, and never drawn outside the strip at any phase, a bar stopping a pixel short of the strip's edges however far past full scale its column went (PLAN Q73), and a click mapping to the fraction under it and never to one that would panic a `Duration`; plus the scrub's three rules — a press arms only over the strip, a move seeks only while the button is held and follows it outside the strip too, a release disarms wherever it happens — and the one they could not see: the four events macOS really sends for a single click, replayed in order, adding up to exactly one seek |
-| `ui/rhythm.rs` | the band's geometry (PLAN §14f) — a column drawing the loudest 10 ms step it covers and still drawing a step narrower than itself, silence before and past the file and for a scan not yet landed, every fourth beat from the downbeat a bar in both directions with nothing placed before the file starts, and a grid with no tempo marking nothing |
+| `ui/rhythm.rs` | the band's geometry (PLAN §14f) — a column drawing the loudest 10 ms step it covers and still drawing a step narrower than itself, silence before and past the file and for a scan not yet landed, every fourth beat from the downbeat a bar in both directions with nothing placed before the file starts, and a grid with no tempo marking nothing; and Sync.'s seek landing in phase with another tempo and another downbeat, within half a beat, a beat later rather than before the file's start, nowhere at all when already in phase, and no seek for a grid with no period |
 | `queue.rs` | when a track gives way early — the music stopped *and* this queue asked to skip the blanks *and* somebody has scanned the track, so a queue set to **Whole track** never cuts and an unscanned one plays whole rather than being cut at zero — and where the handed-over track starts, the same setting answering again: the music's first edge for a queue that skips the blanks, the top for one that plays whole or a track never scanned — plus what every queue edit does to the selection — an insert above it carries it down, a remove above it pulls it up, removing the selected row lands on what slid into its place, a shift takes the highlight with the track — plus a drag within a queue landing where the caret was (both directions, past the last row, the two carets that touch the row itself, and every from × to keeping the contents unchanged) — and the same again for a whole block of rows, which keeps its own order, lands as a block, and comes out highlighted, checked over every pair of rows to every caret — plus the multi-row gestures: each of the three click kinds, a block and a scattered pair each shifting together, a selection touching the end it moves towards blocking the *whole* move, and taking only some of a selection leaving the rest highlighted; the running time (a measured row with no length keeps the total's `+` for ever); and a scan landing on a row that was measured long ago, since that is the order it happens in, without a later queue edit taking it away again — one fact now rather than two, since a row with a playing time and no tempo beside it was never a state anything could produce; and an index only holding the track that is still under it, so a delayed click on a queue that shifted meanwhile drops rather than firing on the row below; and ⌘A on a queue leaving the anchor on the top row, so a Shift-click straight afterwards shortens the set from the top rather than from wherever the last click was, with clearing taking the anchor with it and an empty queue selecting nothing at all |
 | `ui/queue.rs` | the footer's count and running time, and an empty queue saying nothing at all rather than `0 · 0:00`; and which way the two arrows may move a selection — the top row, the last row, the middle, a block touching either end, the whole queue at once, and the single row of a single-row queue |
 | `ui/browser.rs` | which mark a row wears — nothing, the spinner, the `✓` — and that a file being *re-*scanned spins rather than keeping the `✓` it already earned; plus a load button counting its rows only once there is more than one |
@@ -503,6 +507,12 @@ marked *confirmed* was confirmed by eye, and the defect was audible only.
   lanes scroll steadily while playing, that a rate slider moved off 100 % visibly tightens or
   widens its lane's spacing, and that matching two different songs by ear brings their lines
   together on screen.
+- **Sync. and the nudges.** *Not checked yet* (Q94). With two songs of different tempi both
+  playing, Sync. on one should bring its beat ticks onto the other's in the band at once, and
+  stay there; how far they still sit apart is the seek's latency, which nothing has measured.
+  Holding `»` should then slide that lane's ticks visibly ahead, and letting go, even off the
+  button, stop them, with the readout never moving. And the rate row should still fit, with
+  the slider usable, at the launch script's 1180-pixel width.
 - **Clearing the cache.** *Half checked, on Windows, by script.* The dialog appears, in front,
   and **OK** clears: the status line says `cache cleared`. On Windows it first did neither —
   the box was created hidden and the app hung (PLAN Q70). Still unchecked: that **Cancel**

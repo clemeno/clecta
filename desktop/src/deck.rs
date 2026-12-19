@@ -316,6 +316,18 @@ impl Deck {
 		}
 	}
 
+	/// A nudge held, or let go with a `bend` of 1.0 (Q94): the audio runs at the slider's rate
+	/// times `bend`, while the slider, its readout and the saved rate stay where they were — the
+	/// nudge is a hand on the record, not a new setting. Nothing at the slider's pause end,
+	/// which a nudge must not start.
+	pub fn bent(&self, id: DeckId, bend: f32, engine: &Option<Engine>) {
+		if let Some(engine) = engine
+			&& self.rate >= RATE_FLOOR
+		{
+			engine.set_rate(id, self.rate * bend);
+		}
+	}
+
 	/// The key lock flipped (PLAN §7c): remember it, and hand the tempo job to whichever
 	/// side now owns it — the wrapper's stretch under the lock, the speed stage without.
 	/// The same pairing as `rated`, for the same reason.

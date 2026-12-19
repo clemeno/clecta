@@ -42,8 +42,14 @@ _Avoid_: master tempo as a second concept — MT and KL are two names for this o
 
 **Sync**:
 The button beside the rate slider, labelled *Sync.*, that sets the rate once so the deck's
-tempo is the other deck's as heard. Tempo only: it lines up no beats and follows nothing after.
-_Avoid_: beat sync — the beats stay the user's to line up
+tempo is the other deck's as heard, and, while both play, seeks at most half a beat so the
+beats land together. Beats, not bars, and it follows nothing after.
+_Avoid_: lock, master — nothing keeps following the other deck
+
+**Nudge**:
+One of the two buttons after Sync, `«` and `»`: held, the deck runs 4% slower or faster, and
+let go, it is back on the slider's rate. Moves the beats, never the slider.
+_Avoid_: pitch bend — with the key lock on, the pitch does not move
 
 **Varispeed**:
 The rate with the key lock off: the track plays faster or slower and its pitch moves with

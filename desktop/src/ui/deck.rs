@@ -3,8 +3,8 @@
 
 use std::time::Duration;
 
-use iced::widget::{button, checkbox, column, container, row, slider, text};
-use iced::{Center, Element, Fill, Right, Theme};
+use iced::widget::{button, checkbox, column, container, mouse_area, row, slider, text};
+use iced::{Center, Element, Fill, Right, Theme, mouse};
 
 use crate::app::Message;
 use crate::deck::{self, Deck, DeckId, Transport};
@@ -19,6 +19,11 @@ const READOUT_WIDTH: f32 = 132.0;
 /// responsive elide needs the widget's real width, which only `advanced` gives (PLAN §3).
 const TITLE_CHARS: usize = 34;
 
+/// How far a held nudge bends the rate (Q94). At 4% a 20 ms slip is gone in half a second of
+/// holding — slow enough to let go on the beat — and with the key lock off the pitch moves
+/// about two thirds of a semitone, which reads as a nudge rather than a key change.
+const NUDGE: f32 = 0.04;
+
 /// The drop ring's thickness. Thick enough to read as an answer to "where is this going?"
 /// from across the window, which is the whole job it has.
 const RING_WIDTH: f32 = 2.0;
@@ -29,8 +34,8 @@ const RING_WIDTH: f32 = 2.0;
 /// scanned (PLAN §14a). `trim` is where the music inside the loaded track sits, if anything
 /// has worked it out — the two jump buttons and the strip's two marks (PLAN §14c). `tempo`
 /// is the loaded track's, corrections applied, and `key` the loaded track's, both for the rate
-/// slider's readout (PLAN §7c, §14e). `sync` is the rate that would match the other player's
-/// tempo, when there is one (Q93).
+/// slider's readout (PLAN §7c, §14e). `sync` is whether there is a rate that would match the
+/// other player's tempo (Q93).
 #[expect(
 	clippy::too_many_arguments,
 	reason = "each is a separate lookup the app makes for this one panel"
@@ -41,7 +46,7 @@ pub fn view(
 	trim: Option<Trim>,
 	tempo: Option<f32>,
 	key: Option<Key>,
-	sync: Option<f32>,
+	sync: bool,
 	ring: bool,
 	sweep: f32,
 ) -> Element<'_, Message> {
@@ -105,11 +110,13 @@ pub fn view(
 					.padding([2, 6])
 					.style(button::text)
 					.on_press(Message::RateChanged(id, 1.0)),
-				// The other player's tempo, once, through the same message the slider sends (Q93).
+				// The other player's tempo, and its beats while both play (Q93, Q94).
 				button(text("Sync.").size(11))
 					.padding([2, 6])
 					.style(button::text)
-					.on_press_maybe(sync.map(|rate| Message::RateChanged(id, rate))),
+					.on_press_maybe(sync.then_some(Message::Synced(id))),
+				nudge("«", 1.0 - NUDGE, id, deck.is_playing()),
+				nudge("»", 1.0 + NUDGE, id, deck.is_playing()),
 				text(rate_label(deck.rate, tempo, key, deck.key_lock))
 					.size(11)
 					.width(READOUT_WIDTH)
@@ -171,6 +178,35 @@ fn jump(label: &'static str, to: Option<Duration>, id: DeckId) -> Element<'stati
 	button(text(label).size(11))
 		.padding([2, 6])
 		.on_press_maybe(to.map(|to| Message::Jumped(id, to)))
+		.into()
+}
+
+/// One of the two nudges (Q94): held, the player runs `bend` times faster, and the release —
+/// caught anywhere by the app, not here — gives the slider's rate back.
+///
+/// A `mouse_area` round a styled text rather than a `button`: a button reports a click on its
+/// *release* and swallows the press, and a nudge is the time between the two. Dead while the
+/// player is not playing, where there are no beats to move.
+fn nudge(label: &'static str, bend: f32, id: DeckId, live: bool) -> Element<'static, Message> {
+	let face = container(text(label).size(13))
+		.padding([0, 6])
+		.style(move |theme: &Theme| {
+			let palette = theme.extended_palette();
+			container::Style {
+				text_color: Some(if live {
+					palette.background.base.text
+				} else {
+					palette.background.strong.color
+				}),
+				..container::Style::default()
+			}
+		});
+	if !live {
+		return face.into();
+	}
+	mouse_area(face)
+		.on_press(Message::Nudged(id, bend))
+		.interaction(mouse::Interaction::Pointer)
 		.into()
 }
 

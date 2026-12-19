@@ -187,6 +187,11 @@ pub enum Message {
 	Transport(DeckId, deck::Event),
 	/// The per-player rate slider (PLAN §7c): 1.0 is the track's own speed, 0 is a pause.
 	RateChanged(DeckId, f32),
+	/// **Sync.** (Q93, Q94): this player's tempo made the other's, and its beats moved onto the
+	/// other's while both play.
+	Synced(DeckId),
+	/// A nudge pressed (Q94): the audio runs at the slider's rate times this until the release.
+	Nudged(DeckId, f32),
 	/// The **MT/KL** switch beside it (PLAN §7c): on, the slider changes the tempo alone
 	/// and the key stays put.
 	KeyLockToggled(DeckId, bool),
@@ -407,6 +412,10 @@ pub struct Clecta {
 	/// Whether the divider under the players is being held. Gates the cursor subscription,
 	/// so nothing listens to the pointer at rest.
 	decks_drag: bool,
+	/// The player whose nudge is held (Q94). The release that ends it can land anywhere, so it
+	/// is caught by the same global listener as a drag's, which needs to know whose rate to
+	/// give back.
+	nudging: Option<DeckId>,
 	/// The vertical split, so the fold button can find it. `None` while folded, because
 	/// closing the tree pane destroys the split with it (PLAN §6).
 	tree_split: Option<pane_grid::Split>,
@@ -654,6 +663,7 @@ impl Clecta {
 			panes,
 			decks_height: settings.decks_height,
 			decks_drag: false,
+			nudging: None,
 			tree_split: Some(tree_split),
 			tree_ratio: TREE_RATIO,
 			window: settings.window,
@@ -882,6 +892,13 @@ impl Clecta {
 				self.decks[id.index()].rated(id, rate, &self.engine);
 				// Remembered across a quit, like the fader it sits under (PLAN §7c).
 				self.dirty = true;
+			}
+
+			Message::Synced(id) => self.sync(id),
+
+			Message::Nudged(id, bend) => {
+				self.decks[id.index()].bent(id, bend, &self.engine);
+				self.nudging = Some(id);
 			}
 
 			Message::KeyLockToggled(id, on) => {
@@ -1524,8 +1541,12 @@ impl Clecta {
 
 			Message::DragReleased => {
 				// One release ends both drags, because a release is a release: the divider
-				// needs no listener of its own, and `gestures` already takes every one.
+				// needs no listener of its own, and `gestures` already takes every one. A held
+				// nudge too (Q94): let go anywhere, the rate is the slider's again.
 				self.decks_drag = false;
+				if let Some(id) = self.nudging.take() {
+					self.decks[id.index()].bent(id, 1.0, &self.engine);
+				}
 
 				match self.drag.release() {
 					// The queue it came out of changed under it — a track ending hands its top
@@ -2223,6 +2244,40 @@ impl Clecta {
 		self.noted(notice);
 	}
 
+	/// Sync. (Q93, Q94): this player's rate set so its tempo is the other's, and — while both
+	/// play — its playhead moved at most half a beat, so its beats fall on the other's.
+	///
+	/// Only while both play, because a phase is a place in time: lined up against a paused
+	/// player, the beats would be out again the moment either started. Beats, not bars: which
+	/// beat starts a bar is a guess (PLAN §14f).
+	fn sync(&mut self, id: DeckId) {
+		let other = id.other();
+		let Some(rate) = ui::deck::sync_rate(
+			self.tempo(id),
+			self.tempo(other),
+			self.decks[other.index()].rate,
+		) else {
+			return;
+		};
+		self.decks[id.index()].rated(id, rate, &self.engine);
+		self.dirty = true;
+
+		if !(self.decks[id.index()].is_playing() && self.decks[other.index()].is_playing()) {
+			return;
+		}
+		// Both playheads read now, from the engine, rather than from the last tick: the two
+		// have to be from the same instant, and the tick's can be 50 ms old.
+		let to = match (&self.engine, self.grid(id), self.grid(other)) {
+			(Some(engine), Some(own), Some(theirs)) => {
+				ui::rhythm::aligned(own, engine.position(id), theirs, engine.position(other))
+			}
+			_ => None,
+		};
+		if let Some(to) = to {
+			self.seek_to(id, to);
+		}
+	}
+
 	fn transport(&mut self, id: DeckId, event: deck::Event) {
 		let notice = self.decks[id.index()].moved(id, event, &self.engine);
 		self.noted(notice);
@@ -2463,18 +2518,11 @@ impl Clecta {
 	fn rhythm_band(&self) -> Element<'_, Message> {
 		let lane = |id: DeckId| {
 			let deck = &self.decks[id.index()];
-			let grid = deck.track.as_ref().and_then(|track| {
-				Some(ui::rhythm::Grid {
-					bpm: ui::corrected_tempo(&self.tempos, &track.path, Some(track.tempo))
-						.flatten()?,
-					downbeat: deck.rhythm.downbeat?,
-				})
-			});
 			ui::rhythm::Lane {
 				envelope: &deck.rhythm.envelope,
 				position: deck.position,
 				rate: deck.rate,
-				grid,
+				grid: self.grid(id),
 			}
 		};
 		let label = |id: DeckId| {
@@ -2594,7 +2642,8 @@ impl Clecta {
 			.and_then(|track| self.known.trim(&track.path));
 		let tempo = self.tempo(id);
 		let other = id.other();
-		let sync = ui::deck::sync_rate(tempo, self.tempo(other), self.decks[other.index()].rate);
+		let sync =
+			ui::deck::sync_rate(tempo, self.tempo(other), self.decks[other.index()].rate).is_some();
 		// Not corrected, unlike the tempo beside it: a key cannot be typed in (PLAN §14d is
 		// about halved and doubled tempos), so the detector's answer is the only one there is.
 		let key = self.decks[id.index()]
@@ -2628,6 +2677,15 @@ impl Clecta {
 	fn tempo(&self, id: DeckId) -> Option<f32> {
 		self.decks[id.index()].track.as_ref().and_then(|track| {
 			ui::corrected_tempo(&self.tempos, &track.path, Some(track.tempo)).flatten()
+		})
+	}
+
+	/// Where the loaded track's beats fall: the band draws them (PLAN §14f), and Sync. lines
+	/// them up (Q94). The corrected tempo, so halving one by hand halves both.
+	fn grid(&self, id: DeckId) -> Option<ui::rhythm::Grid> {
+		Some(ui::rhythm::Grid {
+			bpm: self.tempo(id)?,
+			downbeat: self.decks[id.index()].rhythm.downbeat?,
 		})
 	}
 
