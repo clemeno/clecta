@@ -40,6 +40,11 @@ The switch beside the rate slider, labelled *MT/KL* (master tempo / key lock). O
 moves the tempo alone and the key stays put; off, the rate is varispeed.
 _Avoid_: master tempo as a second concept — MT and KL are two names for this one switch
 
+**Sync**:
+The button beside the rate slider, labelled *Sync.*, that sets the rate once so the deck's
+tempo is the other deck's as heard. Tempo only: it lines up no beats and follows nothing after.
+_Avoid_: beat sync — the beats stay the user's to line up
+
 **Varispeed**:
 The rate with the key lock off: the track plays faster or slower and its pitch moves with
 it, like a record.

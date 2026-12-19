@@ -43,6 +43,14 @@ impl DeckId {
 		}
 	}
 
+	/// The player across from this one, which Sync. matches (Q93).
+	pub fn other(self) -> Self {
+		match self {
+			DeckId::One => DeckId::Two,
+			DeckId::Two => DeckId::One,
+		}
+	}
+
 	/// What the user calls this player.
 	pub fn label(self) -> &'static str {
 		match self {

@@ -2592,11 +2592,9 @@ impl Clecta {
 			.track
 			.as_ref()
 			.and_then(|track| self.known.trim(&track.path));
-		// The same correction rule as every row (PLAN §14d): the slider's readout multiplies
-		// the number the user believes, which is the corrected one where there is one.
-		let tempo = self.decks[id.index()].track.as_ref().and_then(|track| {
-			ui::corrected_tempo(&self.tempos, &track.path, Some(track.tempo)).flatten()
-		});
+		let tempo = self.tempo(id);
+		let other = id.other();
+		let sync = ui::deck::sync_rate(tempo, self.tempo(other), self.decks[other.index()].rate);
 		// Not corrected, unlike the tempo beside it: a key cannot be typed in (PLAN §14d is
 		// about halved and doubled tempos), so the detector's answer is the only one there is.
 		let key = self.decks[id.index()]
@@ -2609,6 +2607,7 @@ impl Clecta {
 			trim,
 			tempo,
 			key,
+			sync,
 			ring == Some(id),
 			sweep,
 		);
@@ -2621,6 +2620,15 @@ impl Clecta {
 			.on_enter(Message::DragOver(DropTarget::Player(id)))
 			.on_exit(Message::DragOut(Zone::Player(id)))
 			.into()
+	}
+
+	/// The loaded track's tempo, under the same correction rule as every row (PLAN §14d): the
+	/// slider's readout and Sync. (Q93) both work from the number the user believes, which is
+	/// the corrected one where there is one.
+	fn tempo(&self, id: DeckId) -> Option<f32> {
+		self.decks[id.index()].track.as_ref().and_then(|track| {
+			ui::corrected_tempo(&self.tempos, &track.path, Some(track.tempo)).flatten()
+		})
 	}
 
 	/// One line: what just happened, and the way out when the audio device is gone.
