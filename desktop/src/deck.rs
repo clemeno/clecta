@@ -117,6 +117,37 @@ pub fn transition(state: Transport, event: Event) -> Transport {
 	}
 }
 
+/// A stretch of the track a player goes round (Q101): a whole number of beats from `start`, so
+/// that every round lands on the beat of the last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Loop {
+	pub start: Duration,
+	/// How long one beat of the track is.
+	pub beat: Duration,
+	pub beats: u32,
+}
+
+impl Loop {
+	/// The longest loop, in beats: eight bars, the length of a phrase in most dance music.
+	pub const LONGEST: u32 = 32;
+
+	pub fn end(self) -> Duration {
+		self.start + self.beat * self.beats
+	}
+
+	pub fn contains(self, at: Duration) -> bool {
+		(self.start..self.end()).contains(&at)
+	}
+
+	/// The place in the loop that is a whole number of rounds from `at`: the same beat, and the
+	/// same place in it.
+	pub fn around(self, at: Duration) -> Duration {
+		let length = (self.beat * self.beats).as_secs_f64();
+		let into = (at.as_secs_f64() - self.start.as_secs_f64()).rem_euclid(length);
+		self.start + Duration::try_from_secs_f64(into).unwrap_or_default()
+	}
+}
+
 /// What is loaded in a player.
 #[derive(Debug, Clone)]
 pub struct Track {
@@ -168,6 +199,11 @@ pub struct Deck {
 	/// Master tempo / key lock (PLAN §7c): the slider changes the tempo alone, and the key
 	/// stays put. A switch with the same lifetime as the slider it changes the meaning of.
 	pub key_lock: bool,
+	/// The loop the player is going round (Q101), while it is.
+	pub looping: Option<Loop>,
+	/// How many beats the next loop is, which the buttons beside it halve and double. A switch
+	/// like the two above: it survives loads.
+	pub loop_beats: u32,
 }
 
 impl Default for Deck {
@@ -185,6 +221,9 @@ impl Default for Deck {
 			rate: 1.0,
 			// Off, which is honest varispeed: the lock is the feature you switch on.
 			key_lock: false,
+			looping: None,
+			// A bar.
+			loop_beats: 4,
 		}
 	}
 }
@@ -226,6 +265,12 @@ impl Deck {
 		let next = transition(self.transport, event);
 		if next == self.transport && self.transport == Transport::Empty {
 			return None;
+		}
+
+		// Both go to the top of the track, which is out of the loop — and out of it first, or the
+		// audio thread would go back into it from there.
+		if matches!(event, Event::Stop | Event::Ended) {
+			self.go_straight(id, engine);
 		}
 
 		let outcome = match (engine, event) {
@@ -280,6 +325,13 @@ impl Deck {
 			return None;
 		}
 
+		// A place outside the loop is a way out of it (Q101). Before the seek, not after: the
+		// audio thread would go straight back in from any place past the loop's end.
+		let looping = self.looping.filter(|looping| looping.contains(to));
+		if looping.is_none() {
+			self.go_straight(id, engine);
+		}
+
 		if let Some(engine) = engine
 			&& let Some(track) = &self.track
 			&& let Err(error) = engine.seek(id, to, &track.path)
@@ -287,9 +339,51 @@ impl Deck {
 			return Some(format!("{}: {error:#}", id.label()));
 		}
 
+		// A stream that cannot seek back was opened afresh, and has forgotten its loop. Only then:
+		// a drag along the strip is a seek per move, and each would decode the loop again.
+		if let (Some(looping), Some(engine), Some(track)) = (looping, engine, &self.track)
+			&& !engine.goes_round(id)
+		{
+			engine.go_round(id, &track.path, looping);
+		}
+
 		self.position = to;
 		self.transport = transition(self.transport, Event::Seeked);
 		None
+	}
+
+	/// Go round a loop, or round one of another length from the same start (Q101). Returns the
+	/// notice for one that would run past the end of the track, which changes nothing: the file
+	/// would end in the middle of it, and hand over.
+	pub fn go_round(
+		&mut self,
+		id: DeckId,
+		looping: Loop,
+		engine: &Option<Engine>,
+	) -> Option<String> {
+		let track = self.track.as_ref()?;
+		if track.duration.is_some_and(|length| looping.end() > length) {
+			return Some(format!(
+				"{}: the track ends before {} beats from here",
+				id.label(),
+				looping.beats
+			));
+		}
+		if let Some(engine) = engine {
+			engine.go_round(id, &track.path, looping);
+		}
+		self.looping = Some(looping);
+		self.loop_beats = looping.beats;
+		None
+	}
+
+	/// Out of the loop, if there is one (Q101): the track plays on from where it is.
+	pub fn go_straight(&mut self, id: DeckId, engine: &Option<Engine>) {
+		if self.looping.take().is_some()
+			&& let Some(engine) = engine
+		{
+			engine.go_straight(id);
+		}
 	}
 
 	/// The rate slider moved (PLAN §7c): remember where it sits, and make the audio agree.
@@ -370,6 +464,11 @@ impl Deck {
 		engine
 			.load(id, &track.path)
 			.and_then(|_| engine.seek(id, self.position, &track.path))
+			.inspect(|()| {
+				if let Some(looping) = self.looping {
+					engine.go_round(id, &track.path, looping);
+				}
+			})
 			.err()
 			.map(|error| format!("{}: {error:#}", id.label()))
 	}
@@ -412,6 +511,7 @@ impl Deck {
 		self.position = Duration::ZERO;
 		self.peaks = Vec::new();
 		self.rhythm = Rhythm::default();
+		self.looping = None;
 		self.scanning = true;
 		self.track = Some(Track {
 			name: crate::fsio::name_of(&path),
@@ -470,6 +570,7 @@ impl Deck {
 		self.position = Duration::ZERO;
 		self.peaks = Vec::new();
 		self.rhythm = Rhythm::default();
+		self.looping = None;
 		self.scanning = false;
 	}
 }
@@ -641,6 +742,69 @@ mod tests {
 		// that is not playing.
 		assert_eq!(player.position, Duration::from_secs(90));
 		assert_eq!(player.transport, Transport::Paused);
+	}
+
+	/// Four beats at 120 from ten seconds in: ten to twelve.
+	const BAR: Loop = Loop {
+		start: Duration::from_secs(10),
+		beat: Duration::from_millis(500),
+		beats: 4,
+	};
+
+	#[test]
+	fn a_seek_out_of_a_loop_ends_it_and_one_inside_does_not() {
+		// Arrange
+		let mut player = deck(Transport::Playing);
+		assert_eq!(player.go_round(DeckId::One, BAR, &SILENT), None);
+
+		// Act / Assert: the start is in it and the end is not, being the start again.
+		for (to, stays) in [(10_000, true), (11_999, true), (12_000, false)] {
+			player.looping = Some(BAR);
+			player.seek(DeckId::One, Duration::from_millis(to), &SILENT);
+			assert_eq!(player.looping.is_some(), stays, "a seek to {to} ms");
+		}
+
+		// Everything that goes to the top of a track, or takes it out, ends it too.
+		player.looping = Some(BAR);
+		player.moved(DeckId::One, Event::Stop, &SILENT);
+		assert_eq!(player.looping, None, "Stop");
+		player.looping = Some(BAR);
+		player.moved(DeckId::One, Event::Pause, &SILENT);
+		assert_eq!(player.looping, Some(BAR), "Pause is not a way out");
+		player.loaded(PathBuf::from("/music/next.mp3"), None);
+		assert_eq!(player.looping, None, "a load");
+		player.looping = Some(BAR);
+		player.unloaded(DeckId::One, &SILENT);
+		assert_eq!(player.looping, None, "an unload");
+	}
+
+	#[test]
+	fn a_loop_past_the_end_of_the_track_is_refused_and_changes_nothing() {
+		// Arrange: a track of fifteen seconds, going round ten to twelve.
+		let mut player = deck(Transport::Playing);
+		player.track.as_mut().expect("a track").duration = Some(Duration::from_secs(15));
+		player.go_round(DeckId::One, BAR, &SILENT);
+
+		// Act: doubled to fourteen, which fits, and again to eighteen, which does not.
+		let fits = player.go_round(DeckId::One, Loop { beats: 8, ..BAR }, &SILENT);
+		let past = player.go_round(DeckId::One, Loop { beats: 16, ..BAR }, &SILENT);
+
+		// Assert: said, and still going round the eight.
+		assert_eq!(fits, None);
+		assert!(past.is_some_and(|notice| notice.contains("16 beats")));
+		assert_eq!(player.looping, Some(Loop { beats: 8, ..BAR }));
+		assert_eq!(player.loop_beats, 8);
+	}
+
+	#[test]
+	fn a_place_outside_a_loop_has_its_beat_inside() {
+		// Arrange / Act / Assert: a tenth of a second before the start is a tenth before the end,
+		// one past the end is that far past the start, and one inside stays.
+		for (at, inside) in [(9_900, 11_900), (12_300, 10_300), (11_000, 11_000)] {
+			let around = BAR.around(Duration::from_millis(at));
+			let expected = Duration::from_millis(inside);
+			assert!(around.abs_diff(expected) < Duration::from_micros(1), "{at}");
+		}
 	}
 
 	#[test]

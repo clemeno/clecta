@@ -67,6 +67,16 @@ _Avoid_: pause — Pause is the transport button, and a hold does not change the
 The rate with the key lock off: the track plays faster or slower and its pitch moves with
 it, like a record.
 
+**Cue point**:
+A place in a track kept to come back to, on one of its four numbered pads. It belongs to the
+track, not the deck: loaded in the other player, it is there too.
+_Avoid_: cue alone — a cue is a queue; marker, hot cue
+
+**Loop**:
+A whole number of beats, 1 to 32, that a deck goes round until it is let out. It belongs to the
+deck and ends with the track it was made on.
+_Avoid_: repeat, which would be a whole track played again
+
 ## The queues
 
 **Queue**:
@@ -75,7 +85,7 @@ _Avoid_: playlist, list
 
 **Cue**:
 A queue belonging to one deck — what that deck plays next, and no other deck's business.
-_Avoid_: cue list
+_Avoid_: cue list; cue point, which is a place in a track
 
 **Shared queue**:
 The third queue, taken from by whichever deck runs out first. Labelled *Next up* on screen.

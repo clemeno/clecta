@@ -22,7 +22,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::deck::DeckId;
+use crate::deck::{DeckId, Loop};
 use crate::stretch::{Groove, Shared, Stretched};
 use crate::waveform::{Scan, Scanner};
 
@@ -270,7 +270,8 @@ impl Engine {
 		let load = shared.grab();
 		let at = shared.position();
 		let path = path.to_path_buf();
-		std::thread::spawn(move || match groove(&path, at) {
+		let from = at.saturating_sub(GROOVE);
+		std::thread::spawn(move || match groove(&path, from, 2 * GROOVE) {
 			Ok(groove) => shared.offer(load, groove),
 			// Not fatal, and nothing the user could do: the hand scratches silence, and letting
 			// go plays on as before.
@@ -281,6 +282,32 @@ impl Engine {
 	/// The hand lets go (Q98), and the record plays on.
 	pub fn let_go(&self, id: DeckId) {
 		self.shared[id.index()].let_go();
+	}
+
+	/// Go round a loop (Q101): its audio is decoded on a thread of its own, as a scratch's is, and
+	/// the player joins it once that lands. As much of it as the longest loop from there, so that
+	/// one made shorter mid-round still has the audio to play out of.
+	pub fn go_round(&self, id: DeckId, path: &Path, looping: Loop) {
+		let shared = Arc::clone(&self.shared[id.index()]);
+		let turn = shared.go_round(looping.start, looping.end());
+		let from = looping.start.saturating_sub(ROUND_LEAD);
+		let length = looping.beat * Loop::LONGEST + ROUND_SPARE;
+		let path = path.to_path_buf();
+		std::thread::spawn(move || match groove(&path, from, length) {
+			Ok(round) => shared.offer_round(turn, round),
+			// As with a scratch: the track plays on as if the button had not been pressed.
+			Err(error) => eprintln!("clecta: no audio to loop: {error:#}"),
+		});
+	}
+
+	/// Whether the player has a loop, which a file opened afresh does not (Q101).
+	pub fn goes_round(&self, id: DeckId) -> bool {
+		self.shared[id.index()].goes_round()
+	}
+
+	/// No loop, or no longer (Q101): the track plays on out of the round it is in.
+	pub fn go_straight(&self, id: DeckId) {
+		self.shared[id.index()].go_straight();
 	}
 
 	/// The same playhead and the rate together, for the rhythm band to read every frame rather
@@ -334,16 +361,25 @@ fn decoder(path: &Path) -> Result<Decoder<File>> {
 /// four seconds, so a drag across the whole band stays inside it at any rate up to 200%.
 const GROOVE: Duration = Duration::from_secs(8);
 
-/// The audio `GROOVE` either side of `at` (Q98): what a hand can scratch through, backwards
-/// included, which a decoder cannot read. A decoder of its own, on a thread of its own, so the
-/// one playing the track is not moved and the audio thread decodes nothing extra.
-pub fn groove(path: &Path, at: Duration) -> Result<Groove> {
+/// How much is decoded before a loop's start (Q101): the few milliseconds its end fades into, and
+/// the time an Opus decoder takes to come right after a seek. Measured on two WebMs: 1 to 5% off
+/// after 100 ms, and nothing after 200.
+const ROUND_LEAD: Duration = Duration::from_millis(200);
+
+/// How much is decoded past the longest loop (Q101): how far the player can have read on by the
+/// time a loop's audio lands.
+const ROUND_SPARE: Duration = Duration::from_secs(2);
+
+/// `length` of a file's audio from `from` on, in memory: what a hand can scratch through (Q98),
+/// backwards included, and what a loop goes back to (Q101), neither of which a decoder can do. A
+/// decoder of its own, on a thread of its own, so the one playing the track is not moved and the
+/// audio thread decodes nothing extra.
+pub fn groove(path: &Path, from: Duration, length: Duration) -> Result<Groove> {
 	let mut source = decoder(path)?;
-	let from = at.saturating_sub(GROOVE);
 	source.try_seek(from)?;
 	let rate = f64::from(source.sample_rate().get());
 	let channels = usize::from(source.channels().get());
-	let wanted = (2.0 * GROOVE.as_secs_f64() * rate) as usize * channels;
+	let wanted = (length.as_secs_f64() * rate) as usize * channels;
 	Ok(Groove {
 		start: (from.as_secs_f64() * rate).round() as u64,
 		samples: source.take(wanted).collect(),
@@ -458,8 +494,8 @@ pub(crate) mod tests {
 		let path = std::env::temp_dir().join("clecta-groove-test.wav");
 		std::fs::write(&path, wav(&samples, RATE)).expect("writing the fixture");
 
-		// Act: taken hold of twelve seconds in.
-		let groove = groove(&path, Duration::from_secs(12));
+		// Act: what a hand taking hold twelve seconds in asks for.
+		let groove = groove(&path, Duration::from_secs(4), 2 * GROOVE);
 		let _ = std::fs::remove_file(&path);
 		let groove = groove.expect("a WAV decodes");
 
@@ -1351,6 +1387,52 @@ pub(crate) mod tests {
 			(left - 0.8).abs() < 0.05,
 			"{left:.3} s played after the seek"
 		);
+	}
+
+	/// The whole of a loop, on the real engine and a real file (Q101): the audio decoded on its own
+	/// thread, the player joining it, and the playhead staying inside until it is let go.
+	#[test]
+	fn a_loop_holds_a_player_where_it_is_until_it_is_let_go() {
+		use std::sync::atomic::Ordering::Relaxed;
+
+		// Arrange: ten seconds playing, with a loop of two beats from one second in.
+		const OUT: u32 = 44_100;
+		let (engine, pulled, stop) = drained(OUT);
+		let after = |seconds: f64| {
+			let from = pulled.load(Relaxed);
+			while ((pulled.load(Relaxed) - from) as f64) < seconds * f64::from(OUT * 2) {
+				std::thread::yield_now();
+			}
+		};
+		let path = std::env::temp_dir().join("clecta-loop-test.wav");
+		std::fs::write(&path, wav(&vec![0; OUT as usize * 10], OUT)).expect("writing the fixture");
+		engine
+			.load(DeckId::One, &path)
+			.expect("loading the fixture");
+		let looping = Loop {
+			start: Duration::from_secs(1),
+			beat: Duration::from_millis(500),
+			beats: 2,
+		};
+		engine.go_round(DeckId::One, &path, looping);
+		// The drain runs far faster than a device, so the audio is waited for before playing.
+		while !engine.shared[DeckId::One.index()].has_round() {
+			std::thread::yield_now();
+		}
+
+		// Act: five seconds of output, then let go and two more.
+		engine.play(DeckId::One);
+		after(5.0);
+		let held = engine.position(DeckId::One);
+		engine.go_straight(DeckId::One);
+		after(2.0);
+		let gone = engine.position(DeckId::One);
+		stop();
+		let _ = std::fs::remove_file(&path);
+
+		// Assert: still between the two ends after five seconds, and past them after two more.
+		assert!(looping.contains(held), "{held:?} is out of the loop");
+		assert!(gone > looping.end(), "{gone:?} is still in the loop");
 	}
 
 	/// An engine nobody but the test listens to, at `rate` Hz stereo, with a thread draining its

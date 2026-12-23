@@ -38,6 +38,9 @@ const PLAYHEAD: f32 = 2.0;
 /// thicker would read as the playhead parked there (PLAN §14c).
 const EDGE: f32 = 1.0;
 
+/// The width of a cue point's mark (Q100): a playhead's, since it is where one will be sent.
+const POINT: f32 = 2.0;
+
 /// The shortest bar drawn for a column that has *any* signal in it. Digital silence stays
 /// flat, but a quiet passage still reads as "there is a track here", which is the
 /// difference between a fade-out and a scan that has not landed yet.
@@ -70,6 +73,10 @@ struct Waveform<'a, Message> {
 	/// what makes the **⇥ music** button above the strip land somewhere visible rather than
 	/// somewhere the user has to take on trust.
 	music: Option<(f32, f32)>,
+	/// The track's cue points, and the two ends of the loop it is going round, as fractions of it
+	/// (Q100, Q101).
+	points: Vec<f32>,
+	looping: Option<(f32, f32)>,
 	/// The scanning animation's phase, `0.0..=1.0`, or `None` when no scan is running —
 	/// which covers an empty player and a scan that failed as well as a finished one.
 	sweep: Option<f32>,
@@ -150,6 +157,8 @@ pub fn view<'a, Message: 'a>(
 	peaks: &'a [f32],
 	progress: Option<f32>,
 	music: Option<(f32, f32)>,
+	points: Vec<f32>,
+	looping: Option<(f32, f32)>,
 	sweep: Option<f32>,
 	on_seek: impl Fn(f32) -> Message + 'a,
 ) -> Element<'a, Message> {
@@ -157,6 +166,8 @@ pub fn view<'a, Message: 'a>(
 		peaks,
 		progress,
 		music,
+		points,
+		looping,
 		sweep,
 		on_seek: Box::new(on_seek),
 	})
@@ -415,6 +426,39 @@ where
 					palette.success.strong.color,
 				);
 			}
+		}
+
+		// The loop as a tint over its stretch of the track, and the cue points as lines over that,
+		// both in amber: the one role in the palette nothing else on the strip uses.
+		let amber = palette.warning.base.color;
+		if let Some((start, end)) = self.looping {
+			renderer.fill_quad(
+				renderer::Quad {
+					bounds: Rectangle {
+						x: bounds.x + start * bounds.width,
+						y: bounds.y,
+						// A bar of a long track is a pixel or two, and still has to be seen.
+						width: ((end - start) * bounds.width).max(POINT),
+						height: bounds.height,
+					},
+					..Default::default()
+				},
+				iced::Color { a: 0.35, ..amber },
+			);
+		}
+		for point in &self.points {
+			renderer.fill_quad(
+				renderer::Quad {
+					bounds: Rectangle {
+						x: bounds.x + (point * bounds.width).clamp(0.0, bounds.width - POINT),
+						y: bounds.y,
+						width: POINT,
+						height: bounds.height,
+					},
+					..Default::default()
+				},
+				amber,
+			);
 		}
 
 		// Last, so it is never buried under a loud bar — and only when there is a length to

@@ -1063,6 +1063,46 @@ drag's — let go anywhere, the rate comes back. Dead while the player is not pl
 
 ---
 
+## 7d. Cue points and loops (`deck.rs`, `stretch.rs`, `audio.rs`, `settings.rs`, `ui/deck.rs`)
+
+**Four pads per track** (Q100), left of `⇤ 0:00`. An empty one pressed takes the place the track
+is at, a set one sends the playhead there, a right-click empties it. While the track plays, the
+place taken is the nearest beat of its grid (§14f), because a hand is never on one to the
+millisecond; paused, it is exactly where the playhead was left. A jump is an ordinary seek
+(§14b), so it neither starts nor stops anything. Set pads are amber, and so are their lines on
+the strip.
+
+They live in `settings.json`, by path and in milliseconds, for the reason a corrected tempo does
+(§14d): nothing can work them out again. Unlike everything else in that file they are **kept when
+the track is missing**, because the usual reason is a drive that is not plugged in today.
+
+**A loop is a number of beats** (Q101): `Loop 4` starts one at the nearest beat and, lit, lets
+the player out of it; `/2` and `×2` resize it, going round or not, from 1 beat to 32. It is dead
+on a track with no tempo. The strip shows it as an amber band.
+
+**It is not a seek at the end of each round.** That would be file reading on the audio thread
+every two seconds, a gap whenever it was late, and nothing at all on a WebM without cues, which
+cannot seek back (Q86). Instead the piece is decoded once into memory on its own thread, as a
+scratch's groove is (Q98), and `Stretched` reads from it while the track's own decoder waits at
+the furthest place it reached. Letting go plays the round out and carries on from that decoder,
+to the sample. Because every mode reads through `Stretched::input`, a loop works under the
+rate slider, the key lock and the nudges without knowing about them.
+
+- **The seam** fades the end of the round into the audio before its start over 512 samples,
+  about 6 ms of a stereo file.
+- **Late audio joins in phase.** If the decode lands after the loop's end has gone by, the player
+  enters the round where it would have been had it been on time. Measured on real files, it lands
+  13 to 75 ms after the press.
+- **The decode starts 200 ms early** (`ROUND_LEAD`), because an Opus decoder is 1 to 5% off for
+  the first 100 ms after a seek and exact after 200.
+
+**What ends it**: the button, a jump or a click outside it, Stop, the track being replaced. A
+seek inside it does not. Sync. lands inside it, a whole number of beats from where it aimed. A
+player going round never hands over early (§7b): *Skip blanks* waits until it is let out. A loop
+that would run past the track's end is refused with a notice, and leaves what was playing alone.
+
+---
+
 ## 8. The mixer (`mixer.rs`)
 
 The whole of it is one pure function, and that is the point.
@@ -1672,7 +1712,7 @@ aesthetic: it is the requirement.
 
 - **Every file clecta writes goes in `clecta-data/` beside the app.** One file in v1 —
   `settings.json` (curve, faders, crossfader, last folder, window size, the height of the
-  players-and-mixer section). No registry
+  players-and-mixer section; since then also the queues, corrected tempos and cue points). No registry
   keys, no `plist` writes, no `~/Library` unless the portable spot is genuinely
   unwritable.
 - **Resolution order** (`paths.rs`, plain `std`, no `dirs` crate — cmote's rule):
@@ -2600,10 +2640,10 @@ path, so `/ponytail-debt` can harvest them later.
 - **Video rendering.** v1 decodes the audio track only. Upgrade path: an ffmpeg binding
   and a texture in a custom iced widget — a large C dependency and a licensing question,
   worth paying only when the picture is actually the feature.
-- **Cue points and loops.** Real DJ features. **Tempo detection came off this list** — §14d,
-  because the decode that finds it was already running for the waveform — and so did *playing*
-  a track at another tempo: the rate slider and its key lock (§7c) brought the time-stretch
-  rodio does not have, hand-written rather than `rubato` (Q63).
+- **A loop with no tempo to count it in.** Cue points and loops came off this list (§7d), as
+  tempo detection (§14d) and playing at another tempo (§7c) did before them. What is left is a
+  loop whose two ends are put down by hand, for a track the detector found no tempo in: the
+  engine takes any two places already, so it is two more buttons.
 - **Typing a tempo in.** Ruled out rather than deferred, strictly (§14d): an octave error is
   the only mistake the detector makes that a person can spot at a glance, and `/2` / `×2`
   reverse it exactly. Reopens the day a real track comes back wrong by something that is not
@@ -3550,6 +3590,8 @@ decided.
 | Q97 | Whether a grabbed lane can be dragged | **Yes — the music follows the hand under the playhead, and the release seeks there once, before the hold lets go. The user asked for it (2026-12-19).** Revisits Q95's "only a playing player's lane": any lane with a track can be grabbed, so a paused track can be cued to a beat. The press still pauses only a playing one. The drag is drawn by the widget alone, and the seek waits for the release, because a seek per move blocks the window up to 5 ms each. The widget's `Scrubbed` is handled in the same pass as the release event, and the app's global listener, which resumes, a pass later. So the old place is never heard | §14f |
 | Q98 | Whether a drag under the hand is heard | **Yes, while the player is playing: the record plays what the hand does with it, forwards and backwards, like a record under the cartridge. The user asked for it (2026-12-19), "only if the player is playing".** Revisits Q95's hold, which paused the device: a playing record is now taken hold of instead, and a still hand is silent because the level follows the speed. The wrapper reads a groove, 8 s either side of the grab, decoded on its own thread by its own decoder, at the place the hand has taken it to: followed over 15 ms, at most 4×, as loud as it is fast. The band writes the hand into an atomic per move, so no message rebuilds the view. A paused record's drag is still a silent cue. The release seeks to where the player says the record is | §14f, §7c |
 | Q99 | Why the beat marks sat off the beat | **Three faults in the scan, none in the drawing; the user reported it (2026-12-23).** *Where a beat falls* was the angle of the period's Fourier bin, an average of everything in the beat, so an off-beat hat or bass pulled it up to half a beat away: it is now the strongest place in the track folded onto one beat. *The tempo* was refined on that one bin alone, which holds only noise when the search had answered with two beats, as it does at 130 BPM: 0.1 to 0.5 BPM out, and marks drifting through the track. It now takes the first four harmonics together. *Dotted periods*, 3/4 or 3/2 of a beat, are moved onto the beat by which one the bar agrees with. Judged against the attacks under 150 Hz in six stretches of each of 197 real tracks, 97 of them never tuned on: 484 of 1182 stretches on the beat before, 866 after, and 146 tempi on a whole or half BPM where there were 59. Still wrong on some: an off-beat hat stronger than the kick puts the marks half a beat out, and a track with no steady tempo has no grid that fits. `FORMAT` is bumped, so every prepared file is decoded once more, and a hand correction now keeps only its octave, or those made on the old measurements would have kept their drift | §14d, §14f, §11 |
+| Q100 | Where a track's cue points live, and what puts one down | **Four pads per track, in `settings.json`; the user asked for cue points (2026-12-23).** An empty pad pressed takes the place, a set one goes there, a right-click clears it: no mode and no second row of buttons. Playing, the place is the nearest beat; paused, the exact playhead. Kept by path in milliseconds, and kept when the file is missing, unlike a corrected tempo: an unplugged drive must not lose them. Rejected: the cache, which **Clear cache** empties; jumps that wait for the beat, which need timing inside the audio thread, as in Q94; and keyboard shortcuts, which nobody asked for | §7d, §11 |
+| Q101 | How a loop goes round | **From memory, not by seeking back each round; the user asked for loops (2026-12-23).** Whole beats, 1 to 32, 4 to begin with. A seek per round would read the file on the audio thread, and a WebM without cues cannot seek back at all (Q86). So the piece is decoded once on its own thread, like a scratch's groove (Q98), while the track's decoder waits where it is. Checked against straight playback on real files: an MP3 and an M4A line up to the frame, a WebM is a constant 1 ms off, as after every seek in one. The size is the player's, survives a load and is not saved. Ended by a seek outside it, and never handed over early | §7d, §7b |
 
 Nothing is open. Q5 and Q6 were the two the plan deliberately left for a compiler to
 answer; both were settled by a throwaway spike, which is now deleted — what it proved

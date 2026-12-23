@@ -119,7 +119,18 @@ pub struct Settings {
 	/// that is rewritten whole on a throttle. A library with thousands of corrections in it wants
 	/// a file of its own; a set's worth does not.
 	pub tempos: BTreeMap<PathBuf, f32>,
+	/// Each track's cue points (Q100), by file, in milliseconds from its top: `null` for a pad with
+	/// nothing on it. Here for the reason the corrections are: a person put them there.
+	///
+	/// Kept for a file that is not there, unlike everything above: a library on a drive left
+	/// unplugged for one launch would otherwise lose them all.
+	///
+	/// `ponytail:` unbounded, and rewritten whole with the rest, like the corrections.
+	pub cue_points: BTreeMap<PathBuf, CuePoints>,
 }
+
+/// One track's cue points (Q100), by pad.
+pub type CuePoints = [Option<u32>; 4];
 
 /// Both rate sliders at the track's own speed — `serde`'s fallback for a file written before
 /// they were saved, and `Default`'s. A function because `#[serde(default = "…")]` takes a path
@@ -148,6 +159,7 @@ impl Default for Settings {
 			auto_play: [false; 3],
 			handover: [Handover::Whole; 3],
 			tempos: BTreeMap::new(),
+			cue_points: BTreeMap::new(),
 		}
 	}
 }
@@ -343,6 +355,11 @@ mod tests {
 			auto_play: [true, false, true],
 			handover: [Handover::Trimmed, Handover::Whole, Handover::Trimmed],
 			tempos: BTreeMap::from([(queued("clecta-corrected.mp3"), 128.5)]),
+			// On a file that is not there: they outlive an unplugged drive.
+			cue_points: BTreeMap::from([(
+				PathBuf::from("/unplugged/a.mp3"),
+				[Some(0), None, Some(61_250), None],
+			)]),
 		}
 	}
 

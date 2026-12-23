@@ -76,8 +76,17 @@ const LEVEL: f64 = 0.003;
 /// ~6 ms of a stereo file, from wherever the hand's level had fallen to.
 const RETURN: f32 = 512.0;
 
-/// The audio around where the hand took hold of a record (Q98): decoded off the audio thread, on
-/// the GUI's word, so that a scratch can play backwards — which a decoder cannot.
+/// How many interleaved samples a loop's end takes to become its start (Q101): ~6 ms of a stereo
+/// file, over which what is leaving fades into what comes just before the start, so the jump is
+/// not a click.
+const SEAM: u64 = 512;
+
+/// `Shared::loop_end` with no loop.
+const NO_LOOP: u64 = u64::MAX;
+
+/// A piece of the file decoded off the audio thread, on the GUI's word: around where the hand took
+/// hold of a record (Q98), so that a scratch can play backwards, or from a loop's start on (Q101),
+/// so that going back to it is not a seek. A decoder can do neither.
 #[derive(Debug)]
 pub struct Groove {
 	/// The frame of the file its first sample is.
@@ -104,6 +113,8 @@ pub struct Shared {
 	/// Interleaved samples per second of the loaded file — sample rate × channels. Written
 	/// at load, read to turn `position` into a `Duration`.
 	per_second: AtomicU32,
+	/// And its channels, so that a time becomes a whole number of frames.
+	channels: AtomicU32,
 	/// A hand has the record (Q98): the wrapper plays what the hand does with it, from the
 	/// groove, and leaves the decoder where it was.
 	hand: AtomicBool,
@@ -116,6 +127,15 @@ pub struct Shared {
 	/// The latest groove, and the load it was decoded for. The audio thread only ever
 	/// `try_lock`s it, so a GUI thread mid-offer costs it a frame of waiting, never a block.
 	groove: Mutex<Option<(u32, Arc<Groove>)>>,
+	/// The loop's two ends (Q101), in interleaved samples of the file.
+	loop_start: AtomicU64,
+	loop_end: AtomicU64,
+	/// How many loops this player has been given or relieved of, so the audio decoded for one is
+	/// never played in the next.
+	loops: AtomicU32,
+	/// The audio of the loop, from a little before its start on. `try_lock`ed like the groove:
+	/// until it is there, the track plays on past the loop's end.
+	round: Mutex<Option<Arc<Groove>>>,
 }
 
 impl Default for Shared {
@@ -125,10 +145,15 @@ impl Default for Shared {
 			rate: AtomicU32::new(1.0_f32.to_bits()),
 			lock: AtomicBool::new(false),
 			per_second: AtomicU32::new(0),
+			channels: AtomicU32::new(1),
 			hand: AtomicBool::new(false),
 			moved: AtomicU64::new(0.0_f64.to_bits()),
 			loads: AtomicU32::new(0),
 			groove: Mutex::new(None),
+			loop_start: AtomicU64::new(0),
+			loop_end: AtomicU64::new(NO_LOOP),
+			loops: AtomicU32::new(0),
+			round: Mutex::new(None),
 		}
 	}
 }
@@ -174,11 +199,14 @@ impl Shared {
 
 	/// A new source: remember its format, and put the playhead back at the top. The rate and
 	/// the lock are deliberately left alone — switches stay where they were put. The hand and
-	/// its groove are not: they were on the last record.
+	/// its groove are not, nor is the loop: they were on the last record.
 	fn loaded(&self, rate: u32, channels: u16) {
 		self.per_second
 			.store(rate.saturating_mul(u32::from(channels)), Ordering::Relaxed);
+		self.channels
+			.store(u32::from(channels).max(1), Ordering::Relaxed);
 		self.position.store(0, Ordering::Relaxed);
+		self.go_straight();
 		self.hand.store(false, Ordering::Relaxed);
 		self.loads.fetch_add(1, Ordering::Relaxed);
 		if let Ok(mut groove) = self.groove.lock() {
@@ -221,11 +249,56 @@ impl Shared {
 		(*load == self.loads.load(Ordering::Relaxed)).then(|| Arc::clone(groove))
 	}
 
-	/// A seek landed, at this many seconds into the file.
-	fn sought(&self, position: Duration) {
-		let per_second = self.per_second.load(Ordering::Relaxed);
-		let samples = (position.as_secs_f64() * f64::from(per_second)) as u64;
-		self.position.store(samples, Ordering::Relaxed);
+	/// Go round from `start` to `end` (Q101), once `offer_round` has brought the audio from there:
+	/// until then the track plays on, and joins the loop at the place it would have reached.
+	/// Returns what that audio must be offered back with.
+	pub fn go_round(&self, start: Duration, end: Duration) -> u32 {
+		let turn = self.go_straight();
+		self.loop_start
+			.store(self.samples(start), Ordering::Relaxed);
+		self.loop_end.store(self.samples(end), Ordering::Relaxed);
+		turn
+	}
+
+	/// No loop, or no longer: the round under way is the last, and the track plays on out of it.
+	pub fn go_straight(&self) -> u32 {
+		self.loop_end.store(NO_LOOP, Ordering::Relaxed);
+		if let Ok(mut round) = self.round.lock() {
+			*round = None;
+		}
+		self.loops.fetch_add(1, Ordering::Relaxed) + 1
+	}
+
+	/// Whether there is a loop, its audio there or not.
+	pub fn goes_round(&self) -> bool {
+		self.loop_end.load(Ordering::Relaxed) != NO_LOOP
+	}
+
+	/// The audio decoded for a loop — dropped if the loop has changed since, whose it is not.
+	pub fn offer_round(&self, turn: u32, round: Groove) {
+		if let Ok(mut slot) = self.round.lock()
+			&& turn == self.loops.load(Ordering::Relaxed)
+		{
+			*slot = Some(Arc::new(round));
+		}
+	}
+
+	/// The loop's audio, if it is there and the lock is free.
+	fn round(&self) -> Option<Arc<Groove>> {
+		self.round.try_lock().ok()?.clone()
+	}
+
+	/// Whether a loop's audio has landed, for a test to wait on.
+	#[cfg(test)]
+	pub fn has_round(&self) -> bool {
+		self.round().is_some()
+	}
+
+	/// A place in the file as a count of interleaved samples, on a whole frame.
+	fn samples(&self, at: Duration) -> u64 {
+		let channels = u64::from(self.channels.load(Ordering::Relaxed));
+		let per_second = f64::from(self.per_second.load(Ordering::Relaxed));
+		(at.as_secs_f64() * per_second / channels as f64).round() as u64 * channels
 	}
 }
 
@@ -258,6 +331,12 @@ enum Mode {
 pub struct Stretched<S> {
 	inner: S,
 	shared: Arc<Shared>,
+	/// Where in the file the next sample read comes from, in interleaved samples, and where the
+	/// decoder stands. The same place, except inside a loop (Q101): there the decoder waits at
+	/// the furthest it has been, and what comes before that is read from `round`.
+	fed: u64,
+	read: u64,
+	round: Option<Arc<Groove>>,
 	/// Interleaved samples per frame, fixed at load like the rate is (see `audio::scan`'s
 	/// note on spans).
 	channels: usize,
@@ -312,6 +391,9 @@ impl<S: Source> Stretched<S> {
 		Self {
 			inner,
 			shared,
+			fed: 0,
+			read: 0,
+			round: None,
 			channels,
 			pending: 0,
 			mode: Mode::Through,
@@ -405,11 +487,80 @@ impl<S: Source> Stretched<S> {
 		sample
 	}
 
+	/// The next sample of the file, from the decoder or round the loop (Q101).
+	///
+	/// Every mode reads its input here, so a loop is the same thing at any rate, and what the
+	/// re-timing buffers and searches runs across the jump as it runs across any other sample.
+	/// Going back is reading `round` instead of the decoder, never a seek: that would be file IO on
+	/// the audio thread at every turn, and a WebM without cues cannot do it at all.
+	fn input(&mut self) -> Option<Sample> {
+		let end = self.shared.loop_end.load(Ordering::Relaxed);
+		let round = if self.fed.saturating_add(SEAM) >= end && end != NO_LOOP {
+			self.shared.round()
+		} else {
+			None
+		};
+		let start = self.shared.loop_start.load(Ordering::Relaxed);
+		let length = end.saturating_sub(start).max(1);
+		if self.fed >= end && round.is_some() {
+			// The remainder, not the start: audio that arrived late joins the loop in time.
+			self.fed = start + self.fed.saturating_sub(start) % length;
+			self.round.clone_from(&round);
+		}
+
+		let looped = if self.fed < self.read {
+			self.looped(self.round.as_deref(), self.fed)
+		} else {
+			self.round = None;
+			None
+		};
+		let mut sample = match looped {
+			Some(sample) => sample,
+			// Out of the loop at the decoder, which is where it was left — or, for a piece that
+			// could not be decoded as far, a skip to it.
+			None => {
+				let sample = self.inner.next()?;
+				self.fed = self.read;
+				self.read += 1;
+				sample
+			}
+		};
+
+		if self.fed < end
+			&& let Some(before) = self
+				.fed
+				.checked_sub(length)
+				.and_then(|at| self.looped(round.as_deref(), at))
+		{
+			let left = (end - self.fed) as f32 / SEAM as f32;
+			sample = sample * left + before * (1.0 - left);
+		}
+		self.fed += 1;
+		Some(sample)
+	}
+
+	/// One sample of a decoded piece, by its place in the file.
+	fn looped(&self, round: Option<&Groove>, at: u64) -> Option<Sample> {
+		let round = round?;
+		let offset = at.checked_sub(round.start * self.channels as u64)?;
+		round.samples.get(offset as usize).copied()
+	}
+
+	/// Tell `Shared` where the playhead is: `ahead` samples before the next one to be read, which
+	/// just after a jump back is still before the loop's end.
+	fn publish(&self, ahead: u64) {
+		let mut at = self.fed.saturating_sub(ahead);
+		let start = self.shared.loop_start.load(Ordering::Relaxed);
+		let end = self.shared.loop_end.load(Ordering::Relaxed);
+		if self.round.is_some() && at < start && end != NO_LOOP {
+			at += end.saturating_sub(start);
+		}
+		self.shared.position.store(at, Ordering::Relaxed);
+	}
+
 	fn flush(&mut self) {
 		if self.pending > 0 {
-			self.shared
-				.position
-				.fetch_add(u64::from(self.pending), Ordering::Relaxed);
+			self.publish(self.buffer.len() as u64);
 			self.pending = 0;
 		}
 	}
@@ -458,7 +609,7 @@ impl<S: Source> Stretched<S> {
 				return true;
 			}
 			for _ in 0..self.channels {
-				match self.inner.next() {
+				match self.input() {
 					Some(sample) => self.buffer.push_back(sample),
 					None => {
 						while !self.buffer.len().is_multiple_of(self.channels) {
@@ -486,12 +637,12 @@ impl<S: Source> Stretched<S> {
 		self.buffer_start += (drop / self.channels) as u64;
 	}
 
-	/// The block's anchor becomes the playhead: input frames, in interleaved samples.
+	/// The block's anchor becomes the playhead: as far behind the next sample to be read as the
+	/// buffer still holds past it.
 	fn anchored(&self) {
-		self.shared.position.store(
-			(self.next_input * self.channels as f64) as u64,
-			Ordering::Relaxed,
-		);
+		let held = self.buffer_start as f64 + (self.buffer.len() / self.channels) as f64;
+		let frames = (held - self.next_input).max(0.0).ceil() as u64;
+		self.publish(frames * self.channels as u64);
 	}
 
 	/// How many input frames one output frame is worth. The floor keeps a slider resting near
@@ -666,7 +817,7 @@ impl<S: Source> Stretched<S> {
 
 		// Pass-through — draining first what a re-timing mode may have left buffered, so those
 		// samples play rather than vanish.
-		let sample = self.buffer.pop_front().or_else(|| self.inner.next());
+		let sample = self.buffer.pop_front().or_else(|| self.input());
 		if sample.is_some() {
 			self.pending += 1;
 			if self.pending == FLUSH {
@@ -709,7 +860,10 @@ impl<S: Source> Source for Stretched<S> {
 		// Only after the decoder agreed: a seek that failed left the playhead where it was,
 		// and the model must not claim a move the audio did not make (PLAN §14b).
 		self.pending = 0;
-		self.shared.sought(position);
+		self.fed = self.shared.samples(position);
+		self.read = self.fed;
+		self.round = None;
+		self.publish(0);
 		self.align();
 		// A seek under the hand (Q98) is the app putting the decoder where the hand left the
 		// record: the hand starts again from there, still, and silent until it lets go.
@@ -902,6 +1056,124 @@ mod tests {
 		let last = f64::from(*after.last().expect("samples"));
 		let expected = level_at(2.0 * f64::from(RATE) + 0.05 * f64::from(RATE) - 1.0);
 		assert!((last - expected).abs() < 1e-6, "{last} against {expected}");
+	}
+
+	/// The record above going round from one second to one and a half, its audio already there,
+	/// from a tenth of a second before the start.
+	fn looping() -> (Vec<f32>, Arc<Shared>, Stretched<SamplesBuffer>) {
+		let (ramp, shared, wrapped) = record();
+		let turn = shared.go_round(Duration::from_secs(1), Duration::from_millis(1_500));
+		shared.offer_round(turn, round(&ramp));
+		(ramp, shared, wrapped)
+	}
+
+	/// What the engine decodes for that loop.
+	fn round(ramp: &[f32]) -> Groove {
+		let start = u64::from(RATE) * 9 / 10;
+		Groove {
+			start,
+			samples: ramp[2 * start as usize..].to_vec(),
+		}
+	}
+
+	#[test]
+	fn a_loop_goes_round_to_the_sample_and_plays_on_out_of_it() {
+		// Arrange
+		let (ramp, shared, mut wrapped) = looping();
+		let (start, end, seam) = (2 * RATE as usize, 3 * RATE as usize, SEAM as usize);
+
+		// Act: into the loop, and twice round it.
+		let out = pull(&mut wrapped, 2.5);
+
+		// Assert: the file as it is up to the first jump, then the loop again and again, each
+		// round exactly as long as the last — but for the few milliseconds of its seam.
+		assert_eq!(
+			out[..end - seam],
+			ramp[..end - seam],
+			"before the first jump"
+		);
+		for turn in 0..2 {
+			let from = end + turn * (end - start);
+			assert_eq!(
+				out[from..from + end - start - seam],
+				ramp[start..end - seam],
+				"round {turn}"
+			);
+		}
+		// The seam fades towards what comes just before the start, so the jump is one step of the
+		// ramp and not the half second's worth it would be.
+		let jump = (out[end] - out[end - 2]).abs();
+		assert!(jump < 0.001, "a jump of {jump} at the seam");
+		// A tenth of a second into the next round, that is where the playhead is.
+		let into = pull(&mut wrapped, 0.1);
+		assert!((shared.position().as_secs_f64() - 1.1).abs() < 0.015);
+
+		// Let go of, it finishes the round and plays on into the file, not a sample missing: the
+		// decoder was left standing at the end.
+		shared.go_straight();
+		let after = pull(&mut wrapped, 1.0);
+		let from = start + into.len();
+		assert_eq!(after[..], ramp[from..from + after.len()]);
+	}
+
+	#[test]
+	fn a_loop_whose_audio_is_late_is_joined_in_time() {
+		// Arrange: the loop set, and nothing decoded yet.
+		let (ramp, shared, mut wrapped) = record();
+		let turn = shared.go_round(Duration::from_secs(1), Duration::from_millis(1_500));
+
+		// Act: 0.2 s past the end before the audio arrives.
+		let straight = pull(&mut wrapped, 1.7);
+		assert_eq!(straight[..], ramp[..straight.len()], "it plays on");
+		shared.offer_round(turn, round(&ramp));
+		let joined = pull(&mut wrapped, 0.1);
+
+		// Assert: 0.2 s into the loop, where it would have been — not back at the start, which
+		// would put it out with the other player.
+		let at = 2 * (f64::from(RATE) * 1.2).round() as usize;
+		assert_eq!(joined[..], ramp[at..at + joined.len()]);
+
+		// Audio for a loop already let go of is refused.
+		let stale = shared.go_round(Duration::from_secs(1), Duration::from_secs(2));
+		shared.go_straight();
+		shared.offer_round(stale, round(&ramp));
+		assert!(shared.round().is_none());
+	}
+
+	#[test]
+	fn a_loop_goes_round_at_any_rate_with_the_playhead_inside_it() {
+		for locked in [false, true] {
+			// Arrange: 150%, varispeed and then under the key lock.
+			let (_, shared, mut wrapped) = looping();
+			shared.set_rate(1.5);
+			shared.set_lock(locked);
+			// Two thirds of a second of output reach the start of the loop.
+			pull(&mut wrapped, 0.8);
+
+			// Act / Assert: for two seconds of output, six rounds, the playhead stays in the loop
+			// and what is heard is what is there. A block reads ahead of the playhead, and a block
+			// of 1024 frames at 150% is 35 ms.
+			let mut turns = 0;
+			let mut was = shared.position();
+			for _ in 0..200 {
+				let heard = pull(&mut wrapped, 0.01);
+				let at = shared.position();
+				turns += u32::from(at < was);
+				was = at;
+				assert!(
+					(0.999..1.501).contains(&at.as_secs_f64()),
+					"locked {locked}: {at:?}"
+				);
+				for sample in heard {
+					let second = f64::from(sample) * 4.0;
+					assert!(
+						(0.99..1.51).contains(&second),
+						"locked {locked}: {second} s was heard"
+					);
+				}
+			}
+			assert!((5..=7).contains(&turns), "locked {locked}: {turns} rounds");
+		}
 	}
 
 	#[test]

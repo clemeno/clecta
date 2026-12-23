@@ -29,7 +29,7 @@ use notify::{RecursiveMode, Watcher};
 use crate::audio::Engine;
 use crate::browser::{self, Browser, Entry};
 use crate::cache::{self, Cache, Ready};
-use crate::deck::{self, Deck, DeckId};
+use crate::deck::{self, Deck, DeckId, Loop};
 use crate::drag::{Carried, Drag, DropTarget, Zone};
 use crate::focus::Focus;
 use crate::known::{Facts, Known};
@@ -39,7 +39,7 @@ use crate::prepare::Preparing;
 use crate::queue::{self, Handover};
 use crate::queues::{Admission, Layout, QueueId, Queues};
 use crate::select::{Click, Collapse};
-use crate::settings::Settings;
+use crate::settings::{CuePoints, Settings};
 use crate::tree::Tree;
 use crate::waveform::Scan;
 use crate::{fsio, paths, ui};
@@ -347,6 +347,15 @@ pub enum Message {
 	/// (PLAN §14c). The same seek as a click on the strip, aimed at a place rather than a
 	/// fraction — which is what makes it exact.
 	Jumped(DeckId, Duration),
+	/// One of a player's four cue-point pads (Q100): the playhead sent to it, or, on an empty one,
+	/// the place the track is at kept there.
+	CuePointPressed(DeckId, usize),
+	/// The same pad emptied.
+	CuePointCleared(DeckId, usize),
+	/// A player's **Loop** (Q101): round so many beats from here, or out of the loop it is in.
+	LoopPressed(DeckId),
+	/// …made this many beats long, the one it is in included.
+	LoopSized(DeckId, u32),
 	/// Work out the waveform, the length and the music's edges for every media file in the
 	/// shown folder and everything under it (PLAN §11b).
 	ScanFolderPressed,
@@ -479,6 +488,9 @@ pub struct Clecta {
 	/// the cache, because a person's answer about a track is not something a decode could work
 	/// out again — and read only by the two views, which apply it to a row as it is drawn.
 	tempos: BTreeMap<PathBuf, f32>,
+	/// Every track's cue points, by file (Q100). Persisted beside the corrections, for the same
+	/// reason.
+	cue_points: BTreeMap<PathBuf, CuePoints>,
 	/// Which list ⌘A and Escape are talking to (PLAN §9a): the one a row was last pressed in,
 	/// and the files pane until one has been. A press the user was making anyway, rather than a
 	/// Tab order and a focus ring to learn.
@@ -691,6 +703,7 @@ impl Clecta {
 			modifiers: Modifiers::empty(),
 			sweep: 0,
 			tempos: settings.tempos,
+			cue_points: settings.cue_points,
 			focus: Focus::default(),
 			pointer: None,
 			overlay: None,
@@ -737,6 +750,7 @@ impl Clecta {
 			window: self.window,
 			decks_height: self.decks_height,
 			tempos: self.tempos.clone(),
+			cue_points: self.cue_points.clone(),
 			// The queue fields, filled in below: the zip into the file's two orderings sits
 			// beside the fields that define them (Q55).
 			..Settings::default()
@@ -1677,6 +1691,47 @@ impl Clecta {
 
 			Message::Jumped(id, to) => self.seek_to(id, to),
 
+			Message::CuePointPressed(id, pad) => self.cue_point(id, pad),
+
+			Message::CuePointCleared(id, pad) => {
+				if let Some(track) = &self.decks[id.index()].track
+					&& let Some(points) = self.cue_points.get_mut(&track.path)
+				{
+					points[pad] = None;
+					if points.iter().all(Option::is_none) {
+						self.cue_points.remove(&track.path);
+					}
+					self.dirty = true;
+					self.notice = format!("{}: cue point {} cleared", id.label(), pad + 1);
+				}
+			}
+
+			Message::LoopPressed(id) => {
+				let deck = &self.decks[id.index()];
+				if deck.looping.is_some() {
+					self.decks[id.index()].go_straight(id, &self.engine);
+				} else if let Some(beat) = self.beat(id) {
+					let looping = Loop {
+						start: self.here(id),
+						beat,
+						beats: deck.loop_beats,
+					};
+					let notice = self.decks[id.index()].go_round(id, looping, &self.engine);
+					self.noted(notice);
+				}
+			}
+
+			Message::LoopSized(id, beats) => {
+				let deck = &mut self.decks[id.index()];
+				match deck.looping {
+					Some(looping) => {
+						let notice = deck.go_round(id, Loop { beats, ..looping }, &self.engine);
+						self.noted(notice);
+					}
+					None => deck.loop_beats = beats,
+				}
+			}
+
 			Message::ScanFolderPressed => {
 				let Some(folder) = self.browser.folder.clone() else {
 					return Task::none();
@@ -1809,7 +1864,10 @@ impl Clecta {
 					.track
 					.as_ref()
 					.and_then(|track| self.known.trim(&track.path));
-				if self.queues.cuts_early(id, position, trim) {
+				// Never out of a loop (Q101): one put over a track's last bars is there to hold it.
+				if self.decks[id.index()].looping.is_none()
+					&& self.queues.cuts_early(id, position, trim)
+				{
 					// **Stop**, not `Ended`, and that is the whole difference from the branch
 					// above: nothing has been consumed here — the file is still in the player
 					// and still playing — so it is the same rewind the button does, and the
@@ -2312,8 +2370,55 @@ impl Clecta {
 			_ => None,
 		};
 		if let Some(to) = to {
-			self.seek_to(id, to);
+			// In a loop, the same beat of it: half a beat back from its first is out of it (Q101).
+			let looping = self.decks[id.index()].looping;
+			self.seek_to(id, looping.map_or(to, |looping| looping.around(to)));
 		}
+	}
+
+	/// How long a beat of the loaded track is, and `None` with no tempo to say (Q101).
+	fn beat(&self, id: DeckId) -> Option<Duration> {
+		Duration::try_from_secs_f64(60.0 / f64::from(self.tempo(id)?)).ok()
+	}
+
+	/// Where a cue point or a loop put down now goes (Q100): on the nearest beat while the track
+	/// plays, since a hand is never on it to the millisecond, and exactly where the playhead was
+	/// left when it does not, since somebody put it there.
+	fn here(&self, id: DeckId) -> Duration {
+		let deck = &self.decks[id.index()];
+		// The engine's, not the last tick's, which can be 50 ms old.
+		let at = self
+			.engine
+			.as_ref()
+			.map_or(deck.position, |engine| engine.position(id));
+		match self.grid(id) {
+			Some(grid) if deck.is_playing() => {
+				ui::rhythm::aligned(grid, at, grid, grid.downbeat).unwrap_or(at)
+			}
+			_ => at,
+		}
+	}
+
+	/// A cue-point pad pressed (Q100): there if it is set, and set here if it is not.
+	fn cue_point(&mut self, id: DeckId, pad: usize) {
+		let Some(track) = &self.decks[id.index()].track else {
+			return;
+		};
+		let path = track.path.clone();
+		if let Some(at) = self.cue_points.get(&path).and_then(|points| points[pad]) {
+			self.seek_to(id, Duration::from_millis(u64::from(at)));
+			return;
+		}
+		let Ok(at) = u32::try_from(self.here(id).as_millis()) else {
+			return;
+		};
+		self.cue_points.entry(path).or_default()[pad] = Some(at);
+		self.dirty = true;
+		self.notice = format!(
+			"{}: cue point {} set — right-click it to clear it",
+			id.label(),
+			pad + 1
+		);
 	}
 
 	fn transport(&mut self, id: DeckId, event: deck::Event) {
@@ -2699,6 +2804,12 @@ impl Clecta {
 			.track
 			.as_ref()
 			.and_then(|track| track.key);
+		let points = self.decks[id.index()]
+			.track
+			.as_ref()
+			.and_then(|track| self.cue_points.get(&track.path))
+			.copied()
+			.unwrap_or_default();
 		let panel = ui::deck::view(
 			id,
 			&self.decks[id.index()],
@@ -2706,6 +2817,7 @@ impl Clecta {
 			tempo,
 			key,
 			sync,
+			points,
 			ring == Some(id),
 			sweep,
 		);

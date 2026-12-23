@@ -3,11 +3,12 @@
 
 use std::time::Duration;
 
-use iced::widget::{button, checkbox, column, container, mouse_area, row, slider, text};
+use iced::widget::{Space, button, checkbox, column, container, mouse_area, row, slider, text};
 use iced::{Center, Element, Fill, Right, Theme, mouse};
 
 use crate::app::Message;
-use crate::deck::{self, Deck, DeckId, Transport};
+use crate::deck::{self, Deck, DeckId, Loop, Transport};
+use crate::settings::CuePoints;
 use crate::ui;
 use crate::waveform::{Key, Trim};
 
@@ -35,7 +36,7 @@ const RING_WIDTH: f32 = 2.0;
 /// has worked it out — the two jump buttons and the strip's two marks (PLAN §14c). `tempo`
 /// is the loaded track's, corrections applied, and `key` the loaded track's, both for the rate
 /// slider's readout (PLAN §7c, §14e). `sync` is whether there is a rate that would match the
-/// other player's tempo (Q93).
+/// other player's tempo (Q93). `points` is the loaded track's cue points (Q100).
 #[expect(
 	clippy::too_many_arguments,
 	reason = "each is a separate lookup the app makes for this one panel"
@@ -47,6 +48,7 @@ pub fn view(
 	tempo: Option<f32>,
 	key: Option<Key>,
 	sync: bool,
+	points: CuePoints,
 	ring: bool,
 	sweep: f32,
 ) -> Element<'_, Message> {
@@ -75,6 +77,11 @@ pub fn view(
 				text(ui::format_transport(deck.position, length))
 					.size(13)
 					.width(Fill),
+				row(points
+					.into_iter()
+					.enumerate()
+					.map(|(pad, at)| point(id, pad, at, loaded)))
+				.spacing(2),
 				jump("⇤ 0:00", loaded.then_some(Duration::ZERO), id),
 				jump(
 					"⇥ music",
@@ -88,6 +95,14 @@ pub fn view(
 				&deck.peaks,
 				progress(deck.position, length),
 				music_span(length, trim),
+				points
+					.iter()
+					.flatten()
+					.filter_map(|at| progress(Duration::from_millis(u64::from(*at)), length))
+					.collect(),
+				deck.looping.and_then(|looping| {
+					progress(looping.start, length).zip(progress(looping.end(), length))
+				}),
 				deck.scanning.then_some(sweep),
 				move |fraction| Message::Seeked(id, fraction),
 			),
@@ -135,6 +150,8 @@ pub fn view(
 				button(text("Unload").size(13))
 					.padding([6, 12])
 					.on_press_maybe(loaded.then_some(Message::UnloadPressed(id))),
+				Space::new().width(Fill),
+				loop_buttons(id, deck, loaded && tempo.is_some()),
 			]
 			.spacing(6)
 			.align_y(Center),
@@ -179,6 +196,56 @@ fn jump(label: &'static str, to: Option<Duration>, id: DeckId) -> Element<'stati
 		.padding([2, 6])
 		.on_press_maybe(to.map(|to| Message::Jumped(id, to)))
 		.into()
+}
+
+/// One of a track's four cue points (Q100): pressed, an empty one takes the place the track is at
+/// and a set one sends the playhead there. A right press empties it.
+fn point(id: DeckId, pad: usize, at: Option<u32>, loaded: bool) -> Element<'static, Message> {
+	let face = button(text(pad + 1).size(11))
+		.padding([2, 7])
+		.style(if at.is_some() {
+			button::warning
+		} else {
+			button::secondary
+		})
+		.on_press_maybe(loaded.then_some(Message::CuePointPressed(id, pad)));
+	if at.is_none() {
+		return face.into();
+	}
+	mouse_area(face)
+		.on_right_press(Message::CuePointCleared(id, pad))
+		.into()
+}
+
+/// The loop's switch and the two buttons that halve and double it (Q101). Dead on a track with no
+/// tempo, which has no beats to count one in — but never while going round, or there would be no
+/// way out.
+fn loop_buttons(id: DeckId, deck: &Deck, countable: bool) -> Element<'static, Message> {
+	let beats = deck.loop_beats;
+	let live = countable || deck.looping.is_some();
+	let sized = |label: &'static str, beats: u32| {
+		button(text(label).size(11))
+			.padding([2, 6])
+			.style(button::text)
+			.on_press_maybe(
+				(live && (1..=Loop::LONGEST).contains(&beats))
+					.then_some(Message::LoopSized(id, beats)),
+			)
+	};
+	row![
+		button(text(format!("Loop {beats}")).size(13))
+			.padding([6, 10])
+			.style(if deck.looping.is_some() {
+				button::warning
+			} else {
+				button::secondary
+			})
+			.on_press_maybe(live.then_some(Message::LoopPressed(id))),
+		sized("/2", beats / 2),
+		sized("×2", beats * 2),
+	]
+	.align_y(Center)
+	.into()
 }
 
 /// One of the two nudges (Q94): held, the player runs `bend` times faster, and the release —
