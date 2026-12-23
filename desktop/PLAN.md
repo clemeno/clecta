@@ -1855,7 +1855,8 @@ a running time triggering a full decode of every row, which is the thing §7a is
 
 Each value is a format byte, then the stamp, then the payload. The format byte is one byte and
 buys the only migration story a cache needs — bump it, and every old record reads as a miss
-and is overwritten the next time it is wanted. Without it a changed layout reads old bytes as
+and is overwritten the next time it is wanted. It is bumped too when a scan's answers change
+(Q99). Without it a changed layout reads old bytes as
 new ones, which for an array of floats means a waveform of *noise* rather than an error.
 
 Peaks are stored as little-endian `f32`, four bytes a column, not quantised to a byte. The
@@ -3105,14 +3106,21 @@ device and no window (§12).
    The lag that scores highest is the beat. The sum is deliberately **not** divided by the number
    of terms in it, which is what settles the tie between a lag and its double in favour of the
    faster reading rather than leaving it to the last bit of a float.
-4. **The fine pass: one bin of a Fourier transform.** This is where the second decimal comes
+4. **The fine pass: a few bins of a Fourier transform.** This is where the second decimal comes
    from, and it is the part that took a rewrite. Refining the correlation at a *fractional* lag
    means reading between two bins, and a straight line between two samples has its maximum at one
    end or the other — so the refined answer snapped back to whole bins, which at 128 BPM is three
    BPM wide. A rotating phasor has no such steps: `strength(period)` is smooth in the period, so
    the peak can sit anywhere between two bins and every beat in the track pulls on where it sits.
-   Two narrowing sweeps of sixty-five candidates reach a thousandth of a bin, and a click track
-   built at 100, 128 and 174 BPM reads back to within a fiftieth of a BPM.
+   Two narrowing sweeps reach a two-thousandth of a bin, and a click track built at 100, 128 and
+   174 BPM reads back to within a fiftieth of a BPM. The period's first **four harmonics** are
+   added up, not the period's own bin alone (Q99): at 130 BPM a beat is 79.5 bins, no whole lag
+   fits it, and the coarse pass answers with two beats. Nothing turns once every two beats, so
+   that bin holds only noise, and the peak was wherever the noise was.
+5. **Off a dotted rhythm.** A track full of dotted notes can agree with itself best at three
+   quarters of a beat, or one and a half. The period and those ratios of it are each scored on
+   their first four multiples, and the best wins: four beats are a bar, where a dotted lag's
+   multiples mostly fall between beats. Halves and doubles are not tried, for the reason below.
 
 ### The range is not folded, and that is a decision about who fixes an octave
 
@@ -3218,6 +3226,11 @@ This way the model holds what was *measured*, `settings.json` holds what was *de
 neither can drift. It also gives a correction on an unscanned file somewhere sensible to show: a
 folder dropped from the cache keeps the numbers a person put there, which is the whole reason they
 are in the other file.
+
+**On a scanned file only the octave is the person's** (Q99). The editor can halve and double and
+nothing else, so the rest of a corrected number is some detector's measurement. The row shows
+today's measurement at the correction's octave: a 129.8 doubled from a 64.9 shows 130 once the
+track is measured again at 65.
 
 ### Two decimals, and what they are honestly worth
 
@@ -3326,10 +3339,12 @@ spacing. That is the whole point, so the rate is part of what a lane is given.
   not stand out of them. The widget squares it before drawing, which turns a loud passage's
   0.8-between-kicks against 1.0 into 0.64 against 1.0. It was checked on a screenshot of a
   real chorus, where the straight level read as a ragged block.
-- **Where the beats fall.** The tempo is refined with one Fourier bin of the onset track
-  (§14d). That bin's size said how strongly the track beats at the period, and its **angle**
-  says at what offset. One `atan2` on numbers already computed, accurate to a bin: 6–12 ms,
-  under a sixteenth of a beat.
+- **Where the beats fall.** The onset track is folded onto one beat, every beat of the track on
+  top of the others, and the beat is where that rises hardest: accurate to a bin, 6–12 ms, under
+  a sixteenth of a beat. It was the angle of the tempo's Fourier bin, which is an average of the
+  whole beat, and an off-beat hat or bass pulled it off the kick (Q99). `ponytail:` where the hat
+  rises harder than the kick, the marks sit half a beat out. The upgrade is an onset track that
+  tells a kick from a hat, or a nudge for the grid by hand.
 - **Which beat starts a bar.** A vote: the onsets at each beat are summed by place in the bar,
   and the strongest of the four places is taken to be the bar's first beat. In most music
   that is where the kick or the accent is. `ponytail:` a guess on music with no accent on its
@@ -3534,6 +3549,7 @@ decided.
 | Q96 | How the rhythm band moves | **Every frame the screen shows, on its own, smooth yet on the audio's own playhead. The user asked for it (2026-12-19), the steps of the 20 Hz tick having stuttered.** The widget handles `RedrawRequested` and asks for the next frame while a lane runs, so the app's `view` is not rebuilt per frame. Each frame it reads the playhead and the rate from the engine's atomics (`Engine::clock`). `follow` moves the drawn playhead on at that rate and pulls it onto the reading with a 150 ms time constant. A gap past 100 ms is a jump. The readings come in steps of up to 48 ms of file, measured on a real device, and the simulated result moves no frame more than a quarter of a pixel off the rate. The player strips below still move on the tick: the band is where beats are compared | §14f, §4 |
 | Q97 | Whether a grabbed lane can be dragged | **Yes — the music follows the hand under the playhead, and the release seeks there once, before the hold lets go. The user asked for it (2026-12-19).** Revisits Q95's "only a playing player's lane": any lane with a track can be grabbed, so a paused track can be cued to a beat. The press still pauses only a playing one. The drag is drawn by the widget alone, and the seek waits for the release, because a seek per move blocks the window up to 5 ms each. The widget's `Scrubbed` is handled in the same pass as the release event, and the app's global listener, which resumes, a pass later. So the old place is never heard | §14f |
 | Q98 | Whether a drag under the hand is heard | **Yes, while the player is playing: the record plays what the hand does with it, forwards and backwards, like a record under the cartridge. The user asked for it (2026-12-19), "only if the player is playing".** Revisits Q95's hold, which paused the device: a playing record is now taken hold of instead, and a still hand is silent because the level follows the speed. The wrapper reads a groove, 8 s either side of the grab, decoded on its own thread by its own decoder, at the place the hand has taken it to: followed over 15 ms, at most 4×, as loud as it is fast. The band writes the hand into an atomic per move, so no message rebuilds the view. A paused record's drag is still a silent cue. The release seeks to where the player says the record is | §14f, §7c |
+| Q99 | Why the beat marks sat off the beat | **Three faults in the scan, none in the drawing; the user reported it (2026-12-23).** *Where a beat falls* was the angle of the period's Fourier bin, an average of everything in the beat, so an off-beat hat or bass pulled it up to half a beat away: it is now the strongest place in the track folded onto one beat. *The tempo* was refined on that one bin alone, which holds only noise when the search had answered with two beats, as it does at 130 BPM: 0.1 to 0.5 BPM out, and marks drifting through the track. It now takes the first four harmonics together. *Dotted periods*, 3/4 or 3/2 of a beat, are moved onto the beat by which one the bar agrees with. Judged against the attacks under 150 Hz in six stretches of each of 197 real tracks, 97 of them never tuned on: 484 of 1182 stretches on the beat before, 866 after, and 146 tempi on a whole or half BPM where there were 59. Still wrong on some: an off-beat hat stronger than the kick puts the marks half a beat out, and a track with no steady tempo has no grid that fits. `FORMAT` is bumped, so every prepared file is decoded once more, and a hand correction now keeps only its octave, or those made on the old measurements would have kept their drift | §14d, §14f, §11 |
 
 Nothing is open. Q5 and Q6 were the two the plan deliberately left for a compiler to
 answer; both were settled by a throwaway spike, which is now deleted — what it proved

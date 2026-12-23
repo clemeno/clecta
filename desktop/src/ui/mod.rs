@@ -268,14 +268,21 @@ pub fn format_key(key: Option<Option<Key>>) -> String {
 ///
 /// A correction shows even on a file nothing has scanned — a folder cleared from the cache keeps
 /// the number a person put there, which is exactly what makes it worth keeping in the other file.
+///
+/// Once the file is scanned, only the *octave* is the person's: the editor can halve and double
+/// and nothing else, so the rest of the number is a detector's, and today's detector may measure
+/// better than the one that was corrected (Q99).
 pub fn corrected_tempo(
 	corrections: &BTreeMap<PathBuf, f32>,
 	path: &Path,
 	detected: Option<Option<f32>>,
 ) -> Option<Option<f32>> {
-	match corrections.get(path) {
-		Some(tempo) => Some(Some(*tempo)),
-		None => detected,
+	match (corrections.get(path), detected) {
+		(Some(tempo), Some(Some(found))) => {
+			Some(Some(found * (tempo / found).log2().round().exp2()))
+		}
+		(Some(tempo), _) => Some(Some(*tempo)),
+		(None, _) => detected,
 	}
 }
 
@@ -595,6 +602,15 @@ mod tests {
 			corrected_tempo(&corrections, &corrected, Some(None)),
 			Some(Some(87.0)),
 			"scanned and found nothing"
+		);
+
+		// Doubled when the detector still said 43.4, on a file it now measures at 43.5: twice
+		// what it measures now, because the doubling is all the person decided (Q99).
+		let stale = BTreeMap::from([(corrected.clone(), 86.8_f32)]);
+		assert_eq!(
+			corrected_tempo(&stale, &corrected, Some(Some(43.5))),
+			Some(Some(87.0)),
+			"corrected from an older measurement"
 		);
 
 		// And it shows even on a file nothing has scanned — a folder dropped from the cache

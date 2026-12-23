@@ -77,7 +77,10 @@ const ARRAYS: [bool; 5] = [true, false, false, false, true];
 /// this, and every old record reads as a miss and is overwritten the next time it is wanted.
 /// Without it, a changed layout reads old bytes as new ones — which for an array of floats
 /// means a waveform of noise rather than an error.
-const FORMAT: u8 = 1;
+///
+/// Bumped too when a scan's *answers* change, since the old ones are as wrong as old bytes: 2 is
+/// the tempo and the downbeat measured again (PLAN Q99).
+const FORMAT: u8 = 2;
 
 /// Version, then size, then modified time.
 const HEADER: usize = 1 + 8 + 8;
