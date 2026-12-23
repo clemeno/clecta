@@ -1309,34 +1309,44 @@ pub(crate) mod tests {
 	/// the file again and seeks forward from its start (PLAN §7), and a playing player plays on.
 	#[test]
 	fn a_seek_back_in_a_webm_without_cues_lands_where_it_was_aimed() {
-		use std::sync::atomic::Ordering::Relaxed;
-
-		// Arrange: 0.6 s into a one-second WebM with no cues, playing.
+		// Arrange: a one-second WebM with no cues, taken to 0.6 s, then back to 0.2 s.
 		const OUT: u32 = 48_000;
-		let (engine, pulled, stop) = drained(OUT);
-		let seconds_out = |samples: u64| samples as f64 / f64::from(OUT * 2);
+		let (engine, _, stop) = drained(OUT);
 		let path = std::env::temp_dir().join("clecta-no-cues-back.webm");
 		std::fs::write(&path, video_first_webm(1_000, None, 0)).expect("writing the fixture");
-		engine
-			.load(DeckId::One, &path)
-			.expect("loading the fixture");
-		engine.play(DeckId::One);
-		while engine.position(DeckId::One) < Duration::from_millis(600) {
-			std::thread::yield_now();
-		}
+		let back = |playing: bool| {
+			engine
+				.load(DeckId::One, &path)
+				.expect("loading the fixture");
+			engine
+				.seek(DeckId::One, Duration::from_millis(600), &path)
+				.expect("the seek forward");
+			if playing {
+				engine.play(DeckId::One);
+			}
+			engine
+				.seek(DeckId::One, Duration::from_millis(200), &path)
+				.expect("the seek back");
+		};
 
-		// Act: back to 0.2 s, then play to the end — or give up after two seconds of output.
-		let sought = engine.seek(DeckId::One, Duration::from_millis(200), &path);
-		let from = pulled.load(Relaxed);
-		while !engine.finished(DeckId::One) && seconds_out(pulled.load(Relaxed) - from) < 2.0 {
-			std::thread::yield_now();
-		}
-		let left = seconds_out(pulled.load(Relaxed) - from);
-		stop();
+		// Act: while playing, then paused, and what is left of that pulled from here, two seconds
+		// at most. Not by the drain, which plays tens of milliseconds between two of these lines.
+		back(true);
+		let plays_on = !engine.player(DeckId::One).is_paused();
+		back(false);
+		let mut mixed = stop();
+		let said = engine.position(DeckId::One);
+		engine.play(DeckId::One);
+		let pulled = std::iter::from_fn(|| mixed.next())
+			.take(OUT as usize * 2 * 2)
+			.take_while(|_| !engine.finished(DeckId::One))
+			.count();
+		let left = pulled as f64 / f64::from(OUT * 2);
 		let _ = std::fs::remove_file(&path);
 
 		// Assert: 0.8 s of sound after the seek, not the 0.4 a stream left where it was plays.
-		assert!(sought.is_ok(), "the seek failed: {sought:?}");
+		assert!(plays_on, "a playing player was left paused");
+		assert_eq!(said, Duration::from_millis(200));
 		assert!(
 			(left - 0.8).abs() < 0.05,
 			"{left:.3} s played after the seek"
@@ -1344,8 +1354,15 @@ pub(crate) mod tests {
 	}
 
 	/// An engine nobody but the test listens to, at `rate` Hz stereo, with a thread draining its
-	/// mixer as the device would: the engine, the samples pulled so far, and what stops the thread.
-	fn drained(rate: u32) -> (Engine, Arc<std::sync::atomic::AtomicU64>, impl FnOnce()) {
+	/// mixer as the device would: the engine, the samples pulled so far, and what stops the thread
+	/// and hands the mixer back.
+	fn drained(
+		rate: u32,
+	) -> (
+		Engine,
+		Arc<std::sync::atomic::AtomicU64>,
+		impl FnOnce() -> rodio::mixer::MixerSource,
+	) {
 		use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 		let (mix, mut mixed) = rodio::mixer::mixer(
@@ -1362,11 +1379,12 @@ pub(crate) mod tests {
 					mixed.next();
 					pulled.fetch_add(1, Relaxed);
 				}
+				mixed
 			})
 		};
 		let stop = move || {
 			running.store(false, Relaxed);
-			drain.join().expect("the drain");
+			drain.join().expect("the drain")
 		};
 		(engine, pulled, stop)
 	}
