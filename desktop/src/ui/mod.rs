@@ -25,7 +25,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use iced::theme::Palette;
 use iced::theme::palette::Extended;
 use iced::widget::themer;
-use iced::{Color, Element, Theme, color};
+use iced::{Color, Element, Font, Theme, color};
 
 use crate::app::Message;
 use crate::deck::DeckId;
@@ -56,6 +56,10 @@ pub static THEME: LazyLock<Theme> = LazyLock::new(|| {
 		shades
 	})
 });
+
+/// The font of the icons a theme has to reach (Q109): without it Windows draws `▶` as a blue emoji
+/// tile. macOS has no such font, and falls back as it does for any other text.
+pub const SYMBOLS: Font = Font::with_name("Segoe UI Symbol");
 
 /// The app's theme with a player's color as its accent: a button, a slider or a waveform in it is
 /// that player's without knowing so.

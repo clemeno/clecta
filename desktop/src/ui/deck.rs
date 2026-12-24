@@ -60,7 +60,7 @@ pub fn view(
 	// Disabled rather than hidden: buttons that come and go make the panel jump, and the
 	// user learns the layout from the empty state.
 	let transport_button = |label: &'static str, event: deck::Event, enabled: bool| {
-		button(text(label).size(18))
+		button(text(label).size(18).font(ui::SYMBOLS))
 			.padding([4, 9])
 			.on_press_maybe(enabled.then_some(Message::Transport(id, event)))
 	};
@@ -145,7 +145,7 @@ pub fn view(
 			.spacing(6)
 			.align_y(Center),
 			row![
-				transport_button("►", deck::Event::Play, loaded && !deck.is_playing()),
+				transport_button("▶", deck::Event::Play, loaded && !deck.is_playing()),
 				transport_button("❚❚", deck::Event::Pause, deck.is_playing()),
 				transport_button("■", deck::Event::Stop, loaded),
 				button(text("Load…").size(13))

@@ -295,7 +295,10 @@ fn file_row<'a>(
 
 	let cells = row![
 		mark,
-		text(entry.kind.glyph()).size(13).width(GLYPH_WIDTH),
+		text(entry.kind.glyph())
+			.size(13)
+			.font(ui::SYMBOLS)
+			.width(GLYPH_WIDTH),
 		text(&entry.name).size(13).width(Fill),
 		// The key just before the tempo (PLAN §14e): a set is matched by key before it is
 		// matched by speed, so the eye reads them as one pair.
