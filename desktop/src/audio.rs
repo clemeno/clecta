@@ -23,8 +23,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::deck::{DeckId, Loop};
-use crate::stretch::{Groove, Shared, Stretched};
 use crate::waveform::{Scan, Scanner};
+
+mod stretch; // a player's rate, and the file-timeline playhead the player cannot keep itself
+
+pub use stretch::Shared;
+use stretch::{Groove, Lent, Stretched};
 
 /// The audio output, alive for as long as the app can make a sound.
 pub struct Engine {
@@ -266,17 +270,10 @@ impl Engine {
 	/// does, and the groove it does it in is decoded around the playhead on a thread of its
 	/// own. Until that lands, some tens of milliseconds, the record is as silent as a still one.
 	pub fn grab(&self, id: DeckId, path: &Path) {
-		let shared = Arc::clone(&self.shared[id.index()]);
-		let load = shared.grab();
-		let at = shared.position();
-		let path = path.to_path_buf();
-		let from = at.saturating_sub(GROOVE);
-		std::thread::spawn(move || match groove(&path, from, 2 * GROOVE) {
-			Ok(groove) => shared.offer(load, groove),
-			// Not fatal, and nothing the user could do: the hand scratches silence, and letting
-			// go plays on as before.
-			Err(error) => eprintln!("clecta: no groove to scratch: {error:#}"),
-		});
+		let shared = &self.shared[id.index()];
+		shared.grab();
+		let from = shared.position().saturating_sub(GROOVE);
+		self.lend(id, path, from, 2 * GROOVE, |shared| &shared.groove);
 	}
 
 	/// The hand lets go (Q98), and the record plays on.
@@ -289,16 +286,32 @@ impl Engine {
 	/// one made shorter mid-round still has the audio to play out of, and as far as the decoder has
 	/// got, for one moved back to be let out into (Q102).
 	pub fn go_round(&self, id: DeckId, path: &Path, looping: Loop) {
-		let shared = Arc::clone(&self.shared[id.index()]);
-		let turn = shared.go_round(looping.start, looping.end());
+		let shared = &self.shared[id.index()];
+		shared.go_round(looping.start, looping.end());
 		let from = looping.start.saturating_sub(ROUND_LEAD);
 		let ahead = shared.decoded().saturating_sub(looping.start);
 		let length = ahead.max(looping.beat.mul_f64(Loop::LONGEST)) + ROUND_SPARE;
+		self.lend(id, path, from, length, |shared| &shared.round);
+	}
+
+	/// Decode a piece of the file for the audio thread to play from, on a thread of its own: the
+	/// hand's or the loop's, as `to` says, and dropped if that has given it up by then (PLAN Q107).
+	fn lend(
+		&self,
+		id: DeckId,
+		path: &Path,
+		from: Duration,
+		length: Duration,
+		to: fn(&Shared) -> &Lent,
+	) {
+		let shared = Arc::clone(&self.shared[id.index()]);
+		let ticket = to(&shared).ticket();
 		let path = path.to_path_buf();
 		std::thread::spawn(move || match groove(&path, from, length) {
-			Ok(round) => shared.offer_round(turn, round),
-			// As with a scratch: the track plays on as if the button had not been pressed.
-			Err(error) => eprintln!("clecta: no audio to loop: {error:#}"),
+			Ok(groove) => to(&shared).land(ticket, groove),
+			// Not fatal, and nothing the user could do: the hand scratches silence, or the track
+			// plays on as if the loop's button had not been pressed.
+			Err(error) => eprintln!("clecta: no audio to scratch or loop: {error:#}"),
 		});
 	}
 

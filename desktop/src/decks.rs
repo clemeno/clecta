@@ -15,12 +15,11 @@ use std::ops::Index;
 use std::path::Path;
 use std::time::Duration;
 
-use crate::audio::Engine;
+use crate::audio::{Engine, Shared};
 use crate::deck::{Deck, DeckId, Event, Loop, RATE_FLOOR};
 use crate::grid;
 use crate::mixer::{self, Curve};
 use crate::settings::Settings;
-use crate::stretch::Shared;
 use crate::waveform::Scan;
 
 pub struct Decks {

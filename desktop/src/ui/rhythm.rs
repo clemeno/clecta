@@ -26,10 +26,10 @@ use iced::advanced::widget::{Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell};
 use iced::{Element, Event, Length, Rectangle, Size, Theme, mouse, window};
 
+use crate::audio::Shared;
 use crate::deck::{DeckId, Loop};
 use crate::grid::Grid;
 use crate::settings::CuePoints;
-use crate::stretch::Shared;
 use crate::ui::player_theme;
 use crate::ui::waveform::{LOOP_TINT, POINT};
 use crate::waveform::RHYTHM_STEP;

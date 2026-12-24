@@ -95,6 +95,46 @@ pub struct Groove {
 	pub samples: Vec<f32>,
 }
 
+/// The way a groove goes from the thread that decodes it to the audio thread, which cannot wait for
+/// it (PLAN Q107): empty until one lands, and closed to one that is not wanted any more.
+#[derive(Debug, Default)]
+pub struct Lent {
+	/// How many times what was wanted has stopped being so.
+	given_up: AtomicU32,
+	groove: Mutex<Option<Arc<Groove>>>,
+}
+
+impl Lent {
+	/// What a groove asked for now has to land with.
+	pub fn ticket(&self) -> u32 {
+		self.given_up.load(Ordering::Relaxed)
+	}
+
+	/// A groove, decoded: dropped if it was given up while that took place.
+	pub fn land(&self, ticket: u32, groove: Groove) {
+		if let Ok(mut slot) = self.groove.lock()
+			&& ticket == self.ticket()
+		{
+			*slot = Some(Arc::new(groove));
+		}
+	}
+
+	/// Nothing asked for so far is wanted any more, landed or on its way. Counted with the lock
+	/// held: a groove landing between the two would pass for one still wanted.
+	fn give_up(&self) {
+		if let Ok(mut slot) = self.groove.lock() {
+			self.given_up.fetch_add(1, Ordering::Relaxed);
+			*slot = None;
+		}
+	}
+
+	/// What has landed, for the audio thread, which only ever `try_lock`s: a GUI thread in the
+	/// middle of one of the above costs it a frame of waiting, never a block.
+	fn landed(&self) -> Option<Arc<Groove>> {
+		self.groove.try_lock().ok()?.clone()
+	}
+}
+
 /// One player's rate plumbing, shared between the GUI thread and the audio thread.
 ///
 /// Lives on the `Engine`, one per player, and **survives every load**: the slider and the
@@ -121,24 +161,18 @@ pub struct Shared {
 	/// Where the hand has moved the record since it took hold, in the file's seconds, as `f64`
 	/// bits. Written by the rhythm band on every move.
 	moved: AtomicU64,
-	/// How many sources this player has been given, so a groove decoded for one is never played
-	/// under the next.
-	loads: AtomicU32,
-	/// The latest groove, and the load it was decoded for. The audio thread only ever
-	/// `try_lock`s it, so a GUI thread mid-offer costs it a frame of waiting, never a block.
-	groove: Mutex<Option<(u32, Arc<Groove>)>>,
+	/// What the hand plays from, given up when another source comes. Not when the hand comes back:
+	/// what it had is around the same place, and there to play from until the next lands.
+	pub(super) groove: Lent,
 	/// How far the decoder has got, in interleaved samples: where a loop is let out into, however
 	/// far back it has been moved since (Q102).
 	decoded: AtomicU64,
 	/// The loop's two ends (Q101), in interleaved samples of the file.
 	loop_start: AtomicU64,
 	loop_end: AtomicU64,
-	/// How many loops this player has been given or relieved of, so the audio decoded for one is
-	/// never played in the next.
-	loops: AtomicU32,
-	/// The audio of the loop, from a little before its start on. `try_lock`ed like the groove:
-	/// until it is there, the track plays on past the loop's end.
-	round: Mutex<Option<Arc<Groove>>>,
+	/// The audio of the loop, from a little before its start on, given up with the loop. Until it
+	/// has landed, the track plays on past the loop's end.
+	pub(super) round: Lent,
 }
 
 impl Default for Shared {
@@ -151,13 +185,11 @@ impl Default for Shared {
 			channels: AtomicU32::new(1),
 			hand: AtomicBool::new(false),
 			moved: AtomicU64::new(0.0_f64.to_bits()),
-			loads: AtomicU32::new(0),
-			groove: Mutex::new(None),
+			groove: Lent::default(),
 			decoded: AtomicU64::new(0),
 			loop_start: AtomicU64::new(0),
 			loop_end: AtomicU64::new(NO_LOOP),
-			loops: AtomicU32::new(0),
-			round: Mutex::new(None),
+			round: Lent::default(),
 		}
 	}
 }
@@ -167,7 +199,7 @@ impl Shared {
 		f32::from_bits(self.rate.load(Ordering::Relaxed))
 	}
 
-	pub fn set_rate(&self, rate: f32) {
+	pub(super) fn set_rate(&self, rate: f32) {
 		self.rate.store(rate.to_bits(), Ordering::Relaxed);
 	}
 
@@ -175,7 +207,7 @@ impl Shared {
 		self.lock.load(Ordering::Relaxed)
 	}
 
-	pub fn set_lock(&self, on: bool) {
+	pub(super) fn set_lock(&self, on: bool) {
 		self.lock.store(on, Ordering::Relaxed);
 	}
 
@@ -197,7 +229,7 @@ impl Shared {
 	}
 
 	/// How far into the file the decoder has got.
-	pub fn decoded(&self) -> Duration {
+	pub(super) fn decoded(&self) -> Duration {
 		self.time(self.decoded.load(Ordering::Relaxed))
 	}
 
@@ -222,18 +254,13 @@ impl Shared {
 		self.decoded.store(0, Ordering::Relaxed);
 		self.go_straight();
 		self.hand.store(false, Ordering::Relaxed);
-		self.loads.fetch_add(1, Ordering::Relaxed);
-		if let Ok(mut groove) = self.groove.lock() {
-			*groove = None;
-		}
+		self.groove.give_up();
 	}
 
-	/// A hand takes hold of the record (Q98), not having moved it yet. Returns the load it took
-	/// hold of, which the groove decoded for it must be offered back with.
-	pub fn grab(&self) -> u32 {
+	/// A hand takes hold of the record (Q98), not having moved it yet.
+	pub(super) fn grab(&self) {
 		self.moved.store(0.0_f64.to_bits(), Ordering::Relaxed);
 		self.hand.store(true, Ordering::Relaxed);
-		self.loads.load(Ordering::Relaxed)
 	}
 
 	/// The hand has moved the record this far from where it took hold, in the file's seconds.
@@ -242,70 +269,34 @@ impl Shared {
 	}
 
 	/// The hand lets go, and the record plays on (Q98).
-	pub fn let_go(&self) {
+	pub(super) fn let_go(&self) {
 		self.hand.store(false, Ordering::Relaxed);
 	}
 
-	/// The groove decoded around where the hand took hold — dropped if a new source arrived in
-	/// the meantime, whose groove it is not.
-	pub fn offer(&self, load: u32, groove: Groove) {
-		if let Ok(mut slot) = self.groove.lock()
-			&& load == self.loads.load(Ordering::Relaxed)
-		{
-			*slot = Some((load, Arc::new(groove)));
-		}
-	}
-
-	/// The groove the audio thread may play from, if one is there and the lock is free.
-	fn groove(&self) -> Option<Arc<Groove>> {
-		let slot = self.groove.try_lock().ok()?;
-		let (load, groove) = slot.as_ref()?;
-		(*load == self.loads.load(Ordering::Relaxed)).then(|| Arc::clone(groove))
-	}
-
-	/// Go round from `start` to `end` (Q101), once `offer_round` has brought the audio from there:
-	/// until then the track plays on, and joins the loop at the place it would have reached.
-	/// Returns what that audio must be offered back with.
-	pub fn go_round(&self, start: Duration, end: Duration) -> u32 {
-		let turn = self.go_straight();
+	/// Go round from `start` to `end` (Q101), once the audio from there has landed in `round`: until
+	/// then the track plays on, and joins the loop at the place it would have reached.
+	pub(super) fn go_round(&self, start: Duration, end: Duration) {
+		self.go_straight();
 		self.loop_start
 			.store(self.samples(start), Ordering::Relaxed);
 		self.loop_end.store(self.samples(end), Ordering::Relaxed);
-		turn
 	}
 
 	/// No loop, or no longer: the round under way is the last, and the track plays on out of it.
-	pub fn go_straight(&self) -> u32 {
+	pub(super) fn go_straight(&self) {
 		self.loop_end.store(NO_LOOP, Ordering::Relaxed);
-		if let Ok(mut round) = self.round.lock() {
-			*round = None;
-		}
-		self.loops.fetch_add(1, Ordering::Relaxed) + 1
+		self.round.give_up();
 	}
 
 	/// Whether there is a loop, its audio there or not.
-	pub fn goes_round(&self) -> bool {
+	pub(super) fn goes_round(&self) -> bool {
 		self.loop_end.load(Ordering::Relaxed) != NO_LOOP
-	}
-
-	/// The audio decoded for a loop — dropped if the loop has changed since, whose it is not.
-	pub fn offer_round(&self, turn: u32, round: Groove) {
-		if let Ok(mut slot) = self.round.lock()
-			&& turn == self.loops.load(Ordering::Relaxed)
-		{
-			*slot = Some(Arc::new(round));
-		}
-	}
-
-	/// The loop's audio, if it is there and the lock is free.
-	fn round(&self) -> Option<Arc<Groove>> {
-		self.round.try_lock().ok()?.clone()
 	}
 
 	/// How far into the file a loop's audio reaches, once it has landed, for a test to wait on.
 	#[cfg(test)]
-	pub fn round_end(&self) -> Option<Duration> {
-		let round = self.round()?;
+	pub(super) fn round_end(&self) -> Option<Duration> {
+		let round = self.round.landed()?;
 		let channels = u64::from(self.channels.load(Ordering::Relaxed));
 		Some(self.time(round.start * channels + round.samples.len() as u64))
 	}
@@ -463,7 +454,7 @@ impl<S: Source> Stretched<S> {
 			// one; the playhead is published as often as the pass-through publishes its own.
 			let every = FLUSH / channels as u32;
 			if scratch.groove.is_none() || scratch.count.is_multiple_of(every) {
-				scratch.groove = shared.groove().or(scratch.groove.take());
+				scratch.groove = shared.groove.landed().or(scratch.groove.take());
 			}
 			if scratch.count.is_multiple_of(every) {
 				shared
@@ -515,7 +506,7 @@ impl<S: Source> Stretched<S> {
 	fn input(&mut self) -> Option<Sample> {
 		let end = self.shared.loop_end.load(Ordering::Relaxed);
 		let round = if self.fed.saturating_add(SEAM) >= end && end != NO_LOOP {
-			self.shared.round()
+			self.shared.round.landed()
 		} else {
 			None
 		};
@@ -998,8 +989,9 @@ mod tests {
 		// Arrange: a second played, then taken hold of, its groove there.
 		let (ramp, shared, mut wrapped) = record();
 		pull(&mut wrapped, 1.0);
-		let load = shared.grab();
-		shared.offer(
+		shared.grab();
+		let load = shared.groove.ticket();
+		shared.groove.land(
 			load,
 			Groove {
 				start: 0,
@@ -1052,8 +1044,9 @@ mod tests {
 		// Arrange: a scratch under way, which is what the app seeks out of at the release.
 		let (ramp, shared, mut wrapped) = record();
 		pull(&mut wrapped, 1.0);
-		let load = shared.grab();
-		shared.offer(
+		shared.grab();
+		let load = shared.groove.ticket();
+		shared.groove.land(
 			load,
 			Groove {
 				start: 0,
@@ -1089,8 +1082,9 @@ mod tests {
 	/// from a tenth of a second before the start.
 	fn looping() -> (Vec<f32>, Arc<Shared>, Stretched<SamplesBuffer>) {
 		let (ramp, shared, wrapped) = record();
-		let turn = shared.go_round(Duration::from_secs(1), Duration::from_millis(1_500));
-		shared.offer_round(turn, round(&ramp));
+		shared.go_round(Duration::from_secs(1), Duration::from_millis(1_500));
+		let turn = shared.round.ticket();
+		shared.round.land(turn, round(&ramp));
 		(ramp, shared, wrapped)
 	}
 
@@ -1147,12 +1141,13 @@ mod tests {
 	fn a_loop_whose_audio_is_late_is_joined_in_time() {
 		// Arrange: the loop set, and nothing decoded yet.
 		let (ramp, shared, mut wrapped) = record();
-		let turn = shared.go_round(Duration::from_secs(1), Duration::from_millis(1_500));
+		shared.go_round(Duration::from_secs(1), Duration::from_millis(1_500));
+		let turn = shared.round.ticket();
 
 		// Act: 0.2 s past the end before the audio arrives.
 		let straight = pull(&mut wrapped, 1.7);
 		assert_eq!(straight[..], ramp[..straight.len()], "it plays on");
-		shared.offer_round(turn, round(&ramp));
+		shared.round.land(turn, round(&ramp));
 		let joined = pull(&mut wrapped, 0.1);
 
 		// Assert: 0.2 s into the loop, where it would have been — not back at the start, which
@@ -1161,10 +1156,11 @@ mod tests {
 		assert_eq!(joined[..], ramp[at..at + joined.len()]);
 
 		// Audio for a loop already let go of is refused.
-		let stale = shared.go_round(Duration::from_secs(1), Duration::from_secs(2));
+		shared.go_round(Duration::from_secs(1), Duration::from_secs(2));
+		let stale = shared.round.ticket();
 		shared.go_straight();
-		shared.offer_round(stale, round(&ramp));
-		assert!(shared.round().is_none());
+		shared.round.land(stale, round(&ramp));
+		assert!(shared.round.landed().is_none());
 	}
 
 	#[test]
@@ -1210,8 +1206,9 @@ mod tests {
 			for locked in [None, Some(false), Some(true)] {
 				let (ramp, shared, mut wrapped) = record();
 				let start = Duration::from_secs(1);
-				let turn = shared.go_round(start, start + Duration::from_millis(millis));
-				shared.offer_round(turn, round(&ramp));
+				shared.go_round(start, start + Duration::from_millis(millis));
+				let turn = shared.round.ticket();
+				shared.round.land(turn, round(&ramp));
 				if let Some(locked) = locked {
 					shared.set_rate(1.5);
 					shared.set_lock(locked);
@@ -1257,9 +1254,9 @@ mod tests {
 			shared.set_lock(locked);
 			pull(&mut wrapped, 1.2);
 			let mut move_to = |start: u64, end: u64| {
-				let turn =
-					shared.go_round(Duration::from_millis(start), Duration::from_millis(end));
-				shared.offer_round(turn, round(&ramp));
+				shared.go_round(Duration::from_millis(start), Duration::from_millis(end));
+				let turn = shared.round.ticket();
+				shared.round.land(turn, round(&ramp));
 				let was = shared.position().as_secs_f64();
 				let mut places = vec![was];
 				for _ in 0..100 {
@@ -1295,11 +1292,12 @@ mod tests {
 	fn a_groove_decoded_for_the_last_track_is_never_scratched() {
 		// Arrange: a hand takes hold, and a new track arrives while its groove is decoding.
 		let shared = Shared::default();
-		let load = shared.grab();
+		shared.grab();
+		let load = shared.groove.ticket();
 		shared.loaded(RATE, 2);
 
 		// Act
-		shared.offer(
+		shared.groove.land(
 			load,
 			Groove {
 				start: 0,
@@ -1308,19 +1306,20 @@ mod tests {
 		);
 
 		// Assert: refused, and the hand was on the last record, not on this one.
-		assert!(shared.groove().is_none());
+		assert!(shared.groove.landed().is_none());
 		assert!(!shared.hand.load(Ordering::Relaxed));
 
 		// While one decoded for the track it was taken for is played.
-		let load = shared.grab();
-		shared.offer(
+		shared.grab();
+		let load = shared.groove.ticket();
+		shared.groove.land(
 			load,
 			Groove {
 				start: 0,
 				samples: vec![1.0; 8],
 			},
 		);
-		assert!(shared.groove().is_some());
+		assert!(shared.groove.landed().is_some());
 	}
 
 	/// A 44.1 kHz mono sine, in seconds of it — a signal whose pitch a zero-crossing count can
@@ -1413,5 +1412,35 @@ mod tests {
 			"the playhead is the file's own clock, got {:?}",
 			shared.position()
 		);
+	}
+	#[test]
+	fn a_groove_landing_as_it_is_given_up_is_dropped() {
+		// Arrange: one thread landing grooves as fast as it can, each saying which ticket it was
+		// decoded for.
+		let lent = Lent::default();
+		let over = AtomicBool::new(false);
+		std::thread::scope(|scope| {
+			scope.spawn(|| {
+				while !over.load(Ordering::Relaxed) {
+					let ticket = lent.ticket();
+					let groove = Groove {
+						start: u64::from(ticket),
+						samples: Vec::new(),
+					};
+					lent.land(ticket, groove);
+				}
+			});
+
+			// Act: every one of them given up, again and again; none is there afterwards.
+			let stale = (0..50_000).find_map(|_| {
+				lent.give_up();
+				let wanted = u64::from(lent.ticket());
+				lent.landed().filter(|groove| groove.start != wanted)
+			});
+			over.store(true, Ordering::Relaxed);
+
+			// Assert
+			assert!(stale.is_none(), "{stale:?} was given up");
+		});
 	}
 }
