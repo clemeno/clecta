@@ -12,6 +12,11 @@ One of the two players — its transport, its loaded track, its playhead and its
 _Avoid_: player. The UI says "Player 1" / "Player 2" because that is the user's word, or a
 large 1 and 2 where they are a label, but the type is `Deck`: rodio's playback handle is already called `Player`.
 
+**Decks**:
+The two of them with the audio they play through, and what is only true of the pair: the
+crossfader, Sync, which deck an unaimed load goes to, the one hand that can be on a record.
+_Avoid_: mixer — the mixer is the strip between them, and the gain arithmetic behind it
+
 **Transport**:
 A deck's playback state — Empty, Stopped, Playing or Paused.
 _Avoid_: state, status

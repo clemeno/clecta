@@ -309,16 +309,6 @@ fn rate_label(rate: f32, tempo: Option<f32>, key: Option<Key>, locked: bool) -> 
 	label
 }
 
-/// The rate that makes this player's tempo the other's (Q93): the other's tempo as it comes out,
-/// divided by this track's own.
-///
-/// `None` when it cannot be done honestly: a tempo not known on either side, or a rate the slider
-/// does not have — past 200%, or under the floor, where it would pause this player instead.
-pub fn sync_rate(own: Option<f32>, other: Option<f32>, other_rate: f32) -> Option<f32> {
-	let rate = other? * other_rate / own?;
-	(deck::RATE_FLOOR..=2.0).contains(&rate).then_some(rate)
-}
-
 /// The key the player is actually putting out: the track's own under the lock, and the track's
 /// own *transposed* without it, because varispeed moves the pitch (PLAN §7c).
 ///
@@ -422,32 +412,6 @@ mod tests {
 		assert_eq!(rate_label(1.5, Some(128.0), C, true), "150% · 192.0 · C");
 		assert_eq!(rate_label(1.5, Some(128.0), C, false), "150% · 192.0 · G");
 		assert_eq!(rate_label(1.5, None, C, false), "150% · G", "never scanned");
-	}
-
-	#[test]
-	fn sync_matches_the_tempo_coming_out_of_the_other_player() {
-		// Arrange / Act / Assert: 120 against a 128 playing at 100%, and against a 128 already
-		// pushed to 110% — the other's rate counts, because its tempo is what is heard.
-		let rate = sync_rate(Some(120.0), Some(128.0), 1.0).expect("in range");
-		assert!((rate * 120.0 - 128.0).abs() < 1e-3, "{rate}");
-		let rate = sync_rate(Some(120.0), Some(128.0), 1.1).expect("in range");
-		assert!((rate * 120.0 - 140.8).abs() < 1e-3, "{rate}");
-
-		// The slider's two ends are rates it really has.
-		assert_eq!(sync_rate(Some(87.0), Some(174.0), 1.0), Some(2.0));
-
-		// Nothing to sync on, and nothing the slider can reach: a dead button, not a guess. A
-		// `NaN` tempo fails the range test too, and a 0% player would pause this one.
-		assert_eq!(sync_rate(None, Some(128.0), 1.0), None, "own unknown");
-		assert_eq!(sync_rate(Some(128.0), None, 1.0), None, "other unknown");
-		assert_eq!(sync_rate(Some(70.0), Some(174.0), 1.0), None, "past 200%");
-		assert_eq!(
-			sync_rate(Some(128.0), Some(128.0), 0.0),
-			None,
-			"other paused"
-		);
-		assert_eq!(sync_rate(Some(f32::NAN), Some(128.0), 1.0), None, "NaN");
-		assert_eq!(sync_rate(Some(0.0), Some(128.0), 1.0), None, "zero tempo");
 	}
 
 	#[test]

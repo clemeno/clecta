@@ -1,37 +1,32 @@
 //! The mixer strip (PLAN §6, §8): a volume fader per player, the crossfader, and the
 //! curve selector.
 //!
-//! The gain numbers shown beside each fader are `mixer::gains`' own output, not a second
-//! calculation — so what the strip displays is exactly what the players were set to.
+//! The gain numbers shown beside each fader are `Decks::gains`, not a second calculation — so what the strip displays is exactly what the players were set to.
 
 use iced::widget::{Text, button, column, container, pick_list, row, slider, space, text};
 use iced::{Center, Element, Fill, Right};
 
 use crate::app::Message;
-use crate::deck::{Deck, DeckId};
-use crate::mixer::{Curve, gains};
+use crate::deck::DeckId;
+use crate::decks::Decks;
+use crate::mixer::Curve;
 use crate::ui;
 
 /// Slider granularity. 1/100 of the travel is finer than the ear can follow in one
 /// movement and keeps the printed gain from flickering.
 const STEP: f32 = 0.01;
 
-pub fn view(
-	deck1: &Deck,
-	deck2: &Deck,
-	crossfader: f32,
-	curve: Curve,
-) -> Element<'static, Message> {
-	let (gain1, gain2) = gains(deck1.fader, deck2.fader, crossfader, curve);
+pub fn view(decks: &Decks) -> Element<'static, Message> {
+	let (gain1, gain2) = decks.gains();
 
 	container(
 		column![
 			text("MIXER").size(13),
-			fader(DeckId::One, deck1.fader, gain1),
-			fader(DeckId::Two, deck2.fader, gain2),
+			fader(DeckId::One, decks[DeckId::One].fader, gain1),
+			fader(DeckId::Two, decks[DeckId::Two].fader, gain2),
 			column![
 				text("crossfader").size(12),
-				slider(0.0..=1.0, crossfader, Message::CrossfaderChanged).step(STEP),
+				slider(0.0..=1.0, decks.crossfader(), Message::CrossfaderChanged).step(STEP),
 				// The two end labels were already here as text; making them buttons costs a
 				// widget each and saves dragging the whole travel to reach an end you can
 				// name. The centre one has no label to inherit and is the one that could not
@@ -46,7 +41,7 @@ pub fn view(
 				.align_y(Center),
 			]
 			.spacing(4),
-			pick_list(Curve::ALL, Some(curve), Message::CurveSelected)
+			pick_list(Curve::ALL, Some(decks.curve()), Message::CurveSelected)
 				.text_size(12)
 				.width(Fill),
 		]

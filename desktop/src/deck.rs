@@ -10,8 +10,7 @@
 //! It names `audio::Engine`, which names rodio; it does not name rodio. The seam is that the
 //! only module that knows what a `rodio::Player` is remains `audio`.
 //!
-//! `idle_target` lives here too, at the bottom: which player a load that names none goes to —
-//! a double click, or a drop from outside released over no player (PLAN §10).
+//! The pair of them, with the engine these methods are handed, is `decks`.
 //!
 //! The type is `Deck`, not `Player`, because rodio's playback handle is already called
 //! `Player`. The *user's* word for the two halves is still "Player 1" / "Player 2", which
@@ -21,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::audio::Engine;
+use crate::grid::Grid;
 use crate::waveform::{Key, Rhythm, Scan};
 
 /// Which of the two players.
@@ -279,6 +279,19 @@ impl Deck {
 		self.transport == Transport::Playing
 	}
 
+	/// Whether the record is turning: playing, and not at the slider's pause end (PLAN §7c).
+	pub fn turns(&self) -> bool {
+		self.is_playing() && self.rate >= RATE_FLOOR
+	}
+
+	/// Where the loaded track's beats fall, at a `tempo` that has been corrected (PLAN §14d).
+	pub fn grid(&self, tempo: Option<f32>) -> Option<Grid> {
+		Some(Grid {
+			bpm: tempo?,
+			downbeat: self.rhythm.downbeat?,
+		})
+	}
+
 	/// Move the transport, and make the audio agree (Q48).
 	///
 	/// The pure decision and the effect it implies, paired **here** and nowhere else. They used
@@ -467,8 +480,7 @@ impl Deck {
 		};
 		if !on {
 			engine.let_go(id);
-		} else if self.is_playing()
-			&& self.rate >= RATE_FLOOR
+		} else if self.turns()
 			&& let Some(track) = &self.track
 		{
 			engine.grab(id, &track.path);
@@ -604,31 +616,6 @@ impl Deck {
 		self.rhythm = Rhythm::default();
 		self.looping = None;
 		self.scanning = false;
-	}
-}
-
-/// Which player a file lands on when the gesture carries no aim — an OS drop (PLAN §10),
-/// and a double-click in the files pane, which has the same "I did not say where"
-/// quality.
-///
-/// Derived from state, so there is no armed flag to hold and nothing to get out of sync
-/// with what the user sees. Rule 2 is the one that matters: it never cuts off audible
-/// playback while an idle player exists.
-///
-/// `ponytail:` both playing means Player 1 loses its track. Arbitrary, but the hover ring
-/// says which before the release, so it is shown rather than surprising. Any other
-/// tie-break is one line and one test away.
-pub fn idle_target(deck1: &Deck, deck2: &Deck) -> DeckId {
-	if !deck1.transport.has_track() {
-		DeckId::One
-	} else if !deck2.transport.has_track() {
-		DeckId::Two
-	} else if !deck1.is_playing() {
-		DeckId::One
-	} else if !deck2.is_playing() {
-		DeckId::Two
-	} else {
-		DeckId::One
 	}
 }
 
@@ -1070,73 +1057,5 @@ mod tests {
 			transition(Transport::Paused, Event::Pause),
 			Transport::Paused
 		);
-	}
-
-	#[test]
-	fn an_unaimed_load_prefers_an_empty_player_then_an_idle_one() {
-		// Arrange / Act / Assert: the table from PLAN §12, case for case.
-		let empty = || deck(Transport::Empty);
-		let stopped = || deck(Transport::Stopped);
-		let playing = || deck(Transport::Playing);
-		let paused = || deck(Transport::Paused);
-
-		assert_eq!(idle_target(&empty(), &empty()), DeckId::One, "both empty");
-		assert_eq!(
-			idle_target(&stopped(), &empty()),
-			DeckId::Two,
-			"one loaded, two empty"
-		);
-		assert_eq!(
-			idle_target(&empty(), &stopped()),
-			DeckId::One,
-			"one empty, two loaded"
-		);
-		assert_eq!(
-			idle_target(&playing(), &paused()),
-			DeckId::Two,
-			"never interrupt the playing one"
-		);
-		assert_eq!(
-			idle_target(&paused(), &playing()),
-			DeckId::One,
-			"never interrupt the playing one, mirrored"
-		);
-		assert_eq!(
-			idle_target(&playing(), &playing()),
-			DeckId::One,
-			"both playing — arbitrary but total"
-		);
-	}
-
-	#[test]
-	fn an_unaimed_load_never_names_a_playing_player_while_an_idle_one_exists() {
-		// Arrange: every pairing of the four states.
-		let states = [
-			Transport::Empty,
-			Transport::Stopped,
-			Transport::Playing,
-			Transport::Paused,
-		];
-
-		for first in states {
-			for second in states {
-				let (deck1, deck2) = (deck(first), deck(second));
-
-				// Act
-				let target = idle_target(&deck1, &deck2);
-				let chosen = match target {
-					DeckId::One => &deck1,
-					DeckId::Two => &deck2,
-				};
-
-				// Assert: the invariant, not the table — this is what rule 2 is for.
-				if chosen.is_playing() {
-					assert!(
-						deck1.is_playing() && deck2.is_playing(),
-						"{first:?} + {second:?} chose a playing player with an idle one available"
-					);
-				}
-			}
-		}
 	}
 }

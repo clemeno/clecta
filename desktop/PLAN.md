@@ -225,10 +225,12 @@ clecta/
     ├── vendor/block/            block 0.1.6, under iced's Metal renderer on macOS, its uninhabited static made opaque (Q74)
     └── src/
         ├── main.rs      entry; #![windows_subsystem = "windows"] (inert on macOS); iced::run
-        ├── app.rs       the iced App: State / Message / update / view; owns both decks + the browser
+        ├── app.rs       the iced App: State / Message / update / view; owns the decks, the queues + the browser
         ├── audio.rs     rodio wiring: the device sink, its Mixer, one Player per deck; load / play / pause / stop / seek
         ├── opus.rs      the Opus decoder symphonia 0.5 lacks, behind its `Decoder` trait, for WebM (Q71)
         ├── deck.rs      one deck's model: transport state machine, loaded track, position, duration (§7)
+        ├── decks.rs     both decks and the engine they play through: every gesture on a deck, Sync.,
+        │                the crossfader, the tick, a device lost and found (§7, §8, §11, Q106)
         ├── drag.rs      PURE: a drag, start to release — what it carries, where a release lands,
         │                the one indicator, the queue edge it scrolls (§10, §7a, Q75)
         ├── mixer.rs     PURE gain math: fader + crossfader + Curve → the two gains. No rodio, no iced (§8)
@@ -727,7 +729,7 @@ queue is what is still to come and a track that has reached a player is no longe
 
 Which player is the only decision in it, and it is already made elsewhere: a **cue** plays on
 the player it sits under, because that is what a cue means. The **shared** queue has no player
-of its own, so it uses `deck::idle_target` — the same "whichever is free" rule an unaimed OS
+of its own, so it uses `Decks::idle_target` — the same "whichever is free" rule an unaimed OS
 drop uses (§10), and the same rule the automatic handover would have applied a minute later.
 
 Double click rather than a fifth button in the footer, for two reasons and neither is space:
@@ -1032,7 +1034,7 @@ function so the two places that need it cannot disagree — and that is why both
 open silent on the first run after this.
 
 The audio has to be *told*, and not only when a slider moves: a fresh `Engine` starts every
-player at 1.0 with no lock, so `apply_rates` catches a new device up at startup and after a
+player at 1.0 with no lock, so `Decks::tell` catches a new device up at startup and after a
 reconnect. It goes through `Deck::rated` and `Deck::locked` rather than round the side of them,
 so a slider left at its pause end comes back paused instead of playing.
 
@@ -1618,7 +1620,7 @@ fn os_drop_target(p1: &Deck, p2: &Deck) -> DeckId {
 }
 ```
 
-**Built as `deck::idle_target`, not as `os_drop_target`** — the double-click in the files
+**Built as `idle_target`, on `Decks` since Q106, not as `os_drop_target`** — the double-click in the files
 pane needs the identical rule, and giving one function two names to suit two callers is
 how two implementations start. The name says what it computes rather than which gesture
 asked (§9's double-click was written against it before the drop existed).
@@ -2224,7 +2226,13 @@ otherwise pure; anything needing a device or a real folder is manual.
   player that is not playing; and an empty player cannot be moved by anything, including a seek,
   which is the one that could have slipped through — its own rule is about `Stopped`, and it
   moves the playhead before it looks at the transport at all.
-- **Drop policy** (`deck.rs`) — `drop_outcome(...) -> DropOutcome` pulled free of `self`,
+- **`decks.rs`** — what only the pair can get wrong (Q106), most of it with no audio device: Sync.
+  taking the rate that comes out of the other player, moving the playhead only while both play
+  and never out of a loop, and a loop starting on the beat. Three tests play a real file through
+  the real engine, on a mixer a thread drains: a track that ran out named once and able to play
+  again, a scratched record staying where the hand left it rather than where the lane drew it,
+  and a new device told the place, the rate and the lock.
+- **Drop policy** (`decks.rs`) — `drop_outcome(...) -> DropOutcome` pulled free of `self`,
   exactly as cmote pulled `drop_outcome` and `plan_uploads`, and tested for the folder /
   non-media / multi-file cases, plus the ordinary one that loads. **`idle_target`** — the
   `os_drop_target` of §10 — gets its own table: empty+empty → 1, loaded+empty → 2,
@@ -2916,7 +2924,7 @@ it is the code that does the multiplying.
 
 This is the part worth writing down, because it is why the diff was small. A scrub needed
 **no new message and no new arm in the app**. The widget already published a fraction on a
-press; dragging publishes the same fraction on each move, and `Clecta::seek` cannot tell the
+press; dragging publishes the same fraction on each move, and `Decks::seek_fraction` cannot tell the
 difference. Everything the click had already settled — the fraction rather than a time, the
 range test on the way out, the playhead written by hand because the tick is not running —
 is settled for the drag too. The lesson generalises: a gesture that produces the *same*
@@ -3108,7 +3116,7 @@ it is what **⏹** rewinds to and what every load lands on — so a player label
 sitting at 1:30 is the label promising something Play will not do.
 
 That was already reachable by clicking the strip of a stopped player; the two buttons only made
-it obvious. So the rule lives in `seek_to`, where **every** seek passes through — the click, the
+it obvious. So the rule lives in `Deck::seek`, where **every** seek passes through — the click, the
 scrub, both buttons, and the handover's own trim — rather than on the two controls that
 prompted it. One line, and the state machine of §7 is untouched: this is the same "seeking is
 not a transport event" boundary Q14 drew, on the other side of the transport it was drawn
@@ -3605,6 +3613,7 @@ decided.
 | Q103 | How short a loop can be | **A thirty-second of a beat, by `/2` below 1: 1/2, 1/4, 1/8, 1/16, 1/32; the user asked for it (2026-12-24).** Revisits Q101's whole beats. That is 15 ms at 125 BPM, shorter than one block of the key lock and close to the seam, so the seam is at most half the loop, the playhead allows for several rounds a block, and the rhythm band draws the reading itself instead of gliding between two. The start is still the nearest whole beat, where the attack is. A track let out of one is wherever it was in the beat, and Sync. puts it back. Rejected: a silent playhead running on underneath, to come back in time by itself, which nobody asked for | §7d, §14f |
 | Q104 | How a player's things are told from the other's | **By color: Player 1 cyan `#1fc7d4`, Player 2 magenta `#e07be0`, and everything common stays the app's blue; the user asked for it (2026-12-24).** Each player has a theme of its own, the app's with another `primary`, put round its panel, its cue, its fader, its end of the crossfader and the button that loads into it (`ui::of_player`), so nothing inside is styled by hand; the rhythm band reads the same theme for its lanes. The two were picked by measuring (Q10), each as far from the other as from the common blue, the playhead's red, a cue point's amber and the gray of what is still to play. Meanings keep their color in both: amber, red, green, and the ring round the list the keyboard acts on, which stays blue on a player's cue too | §14a, §14f, §9a |
 | Q105 | Where the arithmetic of beats lives | **In `grid.rs`, pure, with the band only drawing it.** The grid was born in `ui/rhythm.rs` as something to draw, which is where Q42 puts a view's own decision. Then Sync. (Q94), the cue points (Q100) and the loops (Q101) came to land on it, so the app was asking a view where the beats are, and the length of a beat was worked out in three places, each with its own guard against a tempo that is none. One `period` now, behind `beat`, `Grid::beats`, `Grid::nearest` and `Grid::aligned`, and "on the nearest beat" has a test, which it had not inside the app. `Loop` stays on the deck: it carries the beat it was made with, and asks the grid nothing | §14f, §7c, §7d, Q42 |
+| Q106 | Who holds the two decks and the engine | **One module, `decks.rs`, as Q47 did for the three queues.** Rate, Sync., nudge, hold, scratch, loops and the device's return each came with a method on `Deck` taking the engine, an arm in the app that looked the deck up by index and passed the engine along, and often a field of the app's: 48 lookups, 19 hand-overs of the engine, and "is the record really turning" written in both files. `Decks` owns the pair, the engine, the crossfader and whose nudge or hold it is. The app reads a deck by indexing and **cannot change one that way**: there is no `IndexMut`, so a change that skips the audio does not compile. What the decks cannot know comes in with the call, as in Q76 and Q78: a corrected tempo, and whether a queue cuts in early. This revises one word of Q48, whose engine was "passed in": `Deck` still takes it and still pairs each decision with its effect, and `None` is still the whole state machine, but only `Decks` passes it. The engine's stand-in in the tests is the one Q84 made, a real engine whose mixer a thread drains, so no trait was added. The handover stays where Q78 put it, and `advance` in the app, for the load is followed by a scan and a notice | §7, §8, §11, Q47, Q48, Q55, Q78 |
 
 Nothing is open. Q5 and Q6 were the two the plan deliberately left for a compiler to
 answer; both were settled by a throwaway spike, which is now deleted — what it proved

@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::app::MIN_PANE;
 use crate::deck::DeckId;
+use crate::decks::Decks;
 use crate::mixer::Curve;
 use crate::paths;
 use crate::queue::{Handover, Queue};
@@ -195,6 +196,15 @@ impl Settings {
 		self.auto_load = QueueId::ALL.map(|id| queues.get(id).auto_load);
 		self.auto_play = QueueId::ALL.map(|id| queues.get(id).auto_play);
 		self.handover = QueueId::ALL.map(|id| queues.get(id).handover);
+	}
+
+	/// The mixer as it stands, for `Decks::restored` to put back.
+	pub fn record_decks(&mut self, decks: &Decks) {
+		self.faders = DeckId::ALL.map(|id| decks[id].fader);
+		self.rates = DeckId::ALL.map(|id| decks[id].rate);
+		self.key_locks = DeckId::ALL.map(|id| decks[id].key_lock);
+		self.crossfader = decks.crossfader();
+		self.curve = decks.curve();
 	}
 
 	/// Read the settings file, or return defaults.
@@ -384,6 +394,26 @@ mod tests {
 		// per player and the switches per drawn queue, and a swapped index between those two
 		// orderings was silent until this test.
 		assert_eq!(restored, [one, shared, two]);
+	}
+
+	#[test]
+	fn the_mixer_comes_back_as_it_was_left() {
+		// Arrange: every one of the mixer's fields away from its default, and the two decks apart.
+		let left = Settings {
+			faders: [0.25, 0.75],
+			rates: [0.5, 1.5],
+			key_locks: [true, false],
+			crossfader: 0.3,
+			curve: Curve::Linear,
+			..Settings::default()
+		};
+
+		// Act
+		let mut recorded = Settings::default();
+		recorded.record_decks(&Decks::restored(&left, None));
+
+		// Assert
+		assert_eq!(recorded, left);
 	}
 
 	#[test]

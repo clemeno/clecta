@@ -29,13 +29,13 @@ use notify::{RecursiveMode, Watcher};
 use crate::audio::Engine;
 use crate::browser::{self, Browser, Entry};
 use crate::cache::{self, Cache, Ready};
-use crate::deck::{self, Deck, DeckId, Loop};
+use crate::deck::{self, Deck, DeckId};
+use crate::decks::Decks;
 use crate::drag::{Carried, Drag, DropTarget, Zone};
 use crate::focus::Focus;
-use crate::grid::{self, Grid};
 use crate::known::{Facts, Known};
 use crate::measure;
-use crate::mixer::{self, Curve};
+use crate::mixer::Curve;
 use crate::prepare::Preparing;
 use crate::queue::{self, Handover};
 use crate::queues::{Admission, Layout, QueueId, Queues};
@@ -410,14 +410,11 @@ pub enum Message {
 }
 
 pub struct Clecta {
-	/// `None` when there is no usable output device. The app still runs — it browses,
-	/// and offers a **Reconnect audio** button (PLAN §11).
-	engine: Option<Engine>,
-	/// Which engine this is, counting up from 0 at boot: what a `DeviceLost` is checked against.
+	/// Both decks and the audio device they play through (PLAN Q106). There may be none: the app
+	/// still runs — it browses, and offers a **Reconnect audio** button (PLAN §11).
+	decks: Decks,
+	/// Which engine that is, counting up from 0 at boot: what a `DeviceLost` is checked against.
 	generation: u32,
-	decks: [Deck; 2],
-	crossfader: f32,
-	curve: Curve,
 	browser: Browser,
 	tree: Tree,
 	/// The browser's two panes only. The players sit above the grid, not in it.
@@ -429,12 +426,6 @@ pub struct Clecta {
 	/// Whether the divider under the players is being held. Gates the cursor subscription,
 	/// so nothing listens to the pointer at rest.
 	decks_drag: bool,
-	/// The player whose nudge is held (Q94). The release that ends it can land anywhere, so it
-	/// is caught by the same global listener as a drag's, which needs to know whose rate to
-	/// give back.
-	nudging: Option<DeckId>,
-	/// The player held still by a press on its lane in the band (Q95), let go the same way.
-	holding: Option<DeckId>,
 	/// The vertical split, so the fold button can find it. `None` while folded, because
 	/// closing the tree pane destroys the split with it (PLAN §6).
 	tree_split: Option<pane_grid::Split>,
@@ -664,29 +655,14 @@ impl Clecta {
 			Err(error) => (None, format!("no audio: {error:#}"), Task::none()),
 		};
 
-		let mut decks = [Deck::default(), Deck::default()];
-		for (index, deck) in decks.iter_mut().enumerate() {
-			deck.fader = settings.faders[index];
-			// The rate slider and its lock, restored together because the lock is what the
-			// rate means (PLAN §7c). Only the model here — the audio is told by `apply_rates`
-			// below, which is also what a reconnect calls.
-			deck.rate = settings.rates[index];
-			deck.key_lock = settings.key_locks[index];
-		}
-
 		let mut app = Self {
-			engine,
+			decks: Decks::restored(&settings, engine),
 			generation: 0,
-			decks,
-			crossfader: settings.crossfader,
-			curve: settings.curve,
 			browser: Browser::default(),
 			tree: Tree::new(fsio::roots()),
 			panes,
 			decks_height: settings.decks_height,
 			decks_drag: false,
-			nudging: None,
-			holding: None,
 			tree_split: Some(tree_split),
 			tree_ratio: TREE_RATIO,
 			window: settings.window,
@@ -712,8 +688,6 @@ impl Clecta {
 			overlay: None,
 			collapse: Collapse::default(),
 		};
-		app.apply_gains();
-		app.apply_rates();
 
 		// Drop entries whose file is gone. The one job in the app that gets a bare thread
 		// rather than `off_thread`: nothing waits for the answer and nothing on screen
@@ -744,20 +718,16 @@ impl Clecta {
 	/// The state worth keeping, gathered for the one write at exit (PLAN §11).
 	fn settings(&self) -> Settings {
 		let mut settings = Settings {
-			curve: self.curve,
-			faders: [self.decks[0].fader, self.decks[1].fader],
-			crossfader: self.crossfader,
-			rates: [self.decks[0].rate, self.decks[1].rate],
-			key_locks: [self.decks[0].key_lock, self.decks[1].key_lock],
 			folder: self.browser.folder.clone(),
 			window: self.window,
 			decks_height: self.decks_height,
 			tempos: self.tempos.clone(),
 			cue_points: self.cue_points.clone(),
-			// The queue fields, filled in below: the zip into the file's two orderings sits
-			// beside the fields that define them (Q55).
+			// The decks' and the queues' fields, filled in below: how each is laid out in the file
+			// is the file's own business (Q55).
 			..Settings::default()
 		};
+		settings.record_decks(&self.decks);
 		settings.record_queues(&self.queues);
 		settings
 	}
@@ -851,7 +821,7 @@ impl Clecta {
 		};
 
 		// Looking for an audio device, only while there is none (Q89).
-		let retry = if self.engine.is_none() {
+		let retry = if !self.decks.has_device() {
 			time::every(RECONNECT_EVERY).map(|_| Message::ReconnectDue)
 		} else {
 			Subscription::none()
@@ -914,46 +884,29 @@ impl Clecta {
 			Message::Transport(id, event) => self.transport(id, event),
 
 			Message::RateChanged(id, rate) => {
-				self.decks[id.index()].rated(id, rate, &self.engine);
+				self.decks.rated(id, rate);
 				// Remembered across a quit, like the fader it sits under (PLAN §7c).
 				self.dirty = true;
 			}
 
-			Message::Synced(id) => self.sync(id),
-
-			Message::Nudged(id, bend) => {
-				self.decks[id.index()].bent(id, bend, &self.engine);
-				self.nudging = Some(id);
+			Message::Synced(id) => {
+				let (own, other) = (self.tempo(id), self.tempo(id.other()));
+				let notice = self.decks.sync(id, own, other);
+				self.noted(notice);
+				self.dirty = true;
 			}
 
-			Message::Held(id) => {
-				self.decks[id.index()].held(id, true, &self.engine);
-				self.holding = Some(id);
-			}
+			Message::Nudged(id, bend) => self.decks.nudged(id, bend),
+
+			Message::Held(id) => self.decks.held(id),
 
 			Message::Scrubbed(id, to) => {
-				// A scratched record (Q98) is wherever the hand really left it, which the player
-				// has been publishing all along — a few milliseconds from what the lane drew,
-				// and those would be heard as a jump at the release.
-				let deck = &self.decks[id.index()];
-				let to = match &self.engine {
-					Some(engine)
-						if self.holding == Some(id)
-							&& deck.is_playing()
-							&& deck.rate >= deck::RATE_FLOOR =>
-					{
-						engine.position(id)
-					}
-					_ => to,
-				};
-				// Past the end is the end: the lane that was dragged does not know how long the
-				// file is, and the deck does when the decoder could say.
-				let end = deck.track.as_ref().and_then(|track| track.duration);
-				self.seek_to(id, end.map_or(to, |end| to.min(end)));
+				let notice = self.decks.scrubbed(id, to);
+				self.noted(notice);
 			}
 
 			Message::KeyLockToggled(id, on) => {
-				self.decks[id.index()].locked(id, on, &self.engine);
+				self.decks.locked(id, on);
 				self.dirty = true;
 			}
 
@@ -974,7 +927,7 @@ impl Clecta {
 				// Asked only while the sound is on: unloading a stopped track costs one Load
 				// to undo, but cutting audible playback is the mistake a modal exists for —
 				// the same dialog the two destructive buttons in the corrections pane use.
-				let deck = &self.decks[id.index()];
+				let deck = &self.decks[id];
 				if deck.is_playing()
 					&& let Some(track) = &deck.track
 				{
@@ -1001,7 +954,7 @@ impl Clecta {
 				// The playhead ran on behind the question, so the track asked about may have
 				// ended and handed over: unloading the one that replaced it would cut a track
 				// nobody was asked about.
-				if self.decks[id.index()]
+				if self.decks[id]
 					.track
 					.as_ref()
 					.is_some_and(|track| track.path == path)
@@ -1029,7 +982,7 @@ impl Clecta {
 				// so the collapse the first click deferred must not fire after it (Q50).
 				self.collapse.cancel();
 
-				let id = deck::idle_target(&self.decks[0], &self.decks[1]);
+				let id = self.decks.idle_target();
 				let batch = if self.browser.is_selected(&path) {
 					self.browser.selected_media()
 				} else {
@@ -1283,7 +1236,7 @@ impl Clecta {
 				// own, so it uses the same "whichever is free" rule an unaimed drop does.
 				let id = match queue {
 					QueueId::Cue(id) => id,
-					QueueId::Shared => deck::idle_target(&self.decks[0], &self.decks[1]),
+					QueueId::Shared => self.decks.idle_target(),
 				};
 
 				// The selection when the double-clicked row is part of it, that row alone when
@@ -1433,21 +1386,18 @@ impl Clecta {
 			Message::HiddenToggled(show) => self.browser.show_hidden = show,
 
 			Message::FaderChanged(id, value) => {
-				self.decks[id.index()].fader = value;
+				self.decks.faded(id, value);
 				self.dirty = true;
-				self.apply_gains();
 			}
 
 			Message::CrossfaderChanged(value) => {
-				self.crossfader = value;
+				self.decks.crossfaded(value);
 				self.dirty = true;
-				self.apply_gains();
 			}
 
 			Message::CurveSelected(curve) => {
-				self.curve = curve;
+				self.decks.curved(curve);
 				self.dirty = true;
-				self.apply_gains();
 			}
 
 			Message::Resized(event) => {
@@ -1480,12 +1430,7 @@ impl Clecta {
 			// retry timer starts with the engine gone. A late word about an engine already
 			// replaced is ignored.
 			Message::DeviceLost(generation) => {
-				if generation == self.generation && self.engine.take().is_some() {
-					for id in DeckId::ALL {
-						if self.decks[id.index()].is_playing() {
-							self.decks[id.index()].moved(id, deck::Event::Pause, &None);
-						}
-					}
+				if generation == self.generation && self.decks.device_lost() {
 					self.notice =
 						"audio device lost — paused, and back as soon as there is one".to_string();
 				}
@@ -1574,9 +1519,7 @@ impl Clecta {
 				}
 				// Released over no player and no queue: the idle player, as a drop that
 				// carried no position always went to (PLAN §10).
-				let target = target.unwrap_or_else(|| {
-					DropTarget::Player(deck::idle_target(&self.decks[0], &self.decks[1]))
-				});
+				let target = target.unwrap_or_else(|| DropTarget::Player(self.decks.idle_target()));
 				// From outside, so nothing leaves a queue: a copy, as from the files pane.
 				let items = media.into_iter().map(queue::Item::new).collect();
 				let landing = self.land(target, Carried { items, from: None });
@@ -1596,12 +1539,7 @@ impl Clecta {
 				// nudge too (Q94): let go anywhere, the rate is the slider's again. And a held
 				// lane (Q95): let go anywhere, it plays on from where it was held.
 				self.decks_drag = false;
-				if let Some(id) = self.nudging.take() {
-					self.decks[id.index()].bent(id, 1.0, &self.engine);
-				}
-				if let Some(id) = self.holding.take() {
-					self.decks[id.index()].held(id, false, &self.engine);
-				}
+				self.decks.let_go();
 
 				match self.drag.release() {
 					// The queue it came out of changed under it — a track ending hands its top
@@ -1682,7 +1620,7 @@ impl Clecta {
 				let facts = Facts::scanned(path.clone(), duration, result.as_ref().ok());
 				self.known
 					.learned(&facts, &mut self.browser, &mut self.queues);
-				let notice = self.decks[id.index()].scanned(id, &path, result);
+				let notice = self.decks.scanned(id, &path, result);
 				self.noted(notice);
 			}
 
@@ -1690,14 +1628,17 @@ impl Clecta {
 			// app left scanning for three years should not panic in a debug build.
 			Message::Sweep => self.sweep = self.sweep.wrapping_add(1),
 
-			Message::Seeked(id, fraction) => self.seek(id, fraction),
+			Message::Seeked(id, fraction) => {
+				let notice = self.decks.seek_fraction(id, fraction);
+				self.noted(notice);
+			}
 
 			Message::Jumped(id, to) => self.seek_to(id, to),
 
 			Message::CuePointPressed(id, pad) => self.cue_point(id, pad),
 
 			Message::CuePointCleared(id, pad) => {
-				if let Some(track) = &self.decks[id.index()].track
+				if let Some(track) = &self.decks[id].track
 					&& let Some(points) = self.cue_points.get_mut(&track.path)
 				{
 					points[pad] = None;
@@ -1710,37 +1651,18 @@ impl Clecta {
 			}
 
 			Message::LoopPressed(id) => {
-				let deck = &self.decks[id.index()];
-				if deck.looping.is_some() {
-					self.decks[id.index()].go_straight(id, &self.engine);
-				} else if let Some(beat) = self.beat(id) {
-					let looping = Loop {
-						start: self.here(id),
-						beat,
-						beats: deck.loop_beats,
-					};
-					let notice = self.decks[id.index()].go_round(id, looping, &self.engine);
-					self.noted(notice);
-				}
+				let notice = self.decks.looped(id, self.tempo(id));
+				self.noted(notice);
 			}
 
 			Message::LoopSized(id, beats) => {
-				let deck = &mut self.decks[id.index()];
-				match deck.looping {
-					Some(looping) => {
-						let notice = deck.go_round(id, Loop { beats, ..looping }, &self.engine);
-						self.noted(notice);
-					}
-					None => deck.loop_beats = beats,
-				}
+				let notice = self.decks.loop_sized(id, beats);
+				self.noted(notice);
 			}
 
 			Message::LoopMoved(id, later) => {
-				let deck = &mut self.decks[id.index()];
-				if let Some(looping) = deck.looping.and_then(|looping| looping.moved(later)) {
-					let notice = deck.go_round(id, looping, &self.engine);
-					self.noted(notice);
-				}
+				let notice = self.decks.loop_moved(id, later);
+				self.noted(notice);
 			}
 
 			Message::ScanFolderPressed => {
@@ -1843,56 +1765,15 @@ impl Clecta {
 	/// Read the playhead and watch for the end of a track — the whole GUI↔audio bridge
 	/// (PLAN §4).
 	fn poll_players(&mut self) -> Task<Message> {
-		if self.engine.is_none() {
-			return Task::none();
-		}
-
+		let over = self
+			.decks
+			.poll(|id, path, position| self.queues.cuts_early(id, position, self.known.trim(path)));
 		let mut ended = Vec::new();
-
-		for id in DeckId::ALL {
-			if !self.decks[id.index()].is_playing() {
-				continue;
-			}
-
-			// Re-borrowed each time round rather than held: the loop calls `&mut self`
-			// methods, and the engine is only read.
-			let engine = self.engine.as_ref().expect("checked above");
-
-			if engine.finished(id) {
-				// There is no end-of-track callback in rodio; `empty()` going true on the
-				// tick is the signal (PLAN §7). What that then means for the player is the
-				// deck's business, not this loop's.
-				let notice = self.decks[id.index()].ended(id, &self.engine);
-				self.noted(notice);
-				ended.push(id);
-			} else {
-				let position = engine.position(id);
-				self.decks[id.index()].position = position;
-
-				// The *other* end of a track (PLAN §7b): the music has stopped, and the queue
-				// waiting behind this player asked not to sit through the run-out.
-				let trim = self.decks[id.index()]
-					.track
-					.as_ref()
-					.and_then(|track| self.known.trim(&track.path));
-				// Never out of a loop (Q101): one put over a track's last bars is there to hold it.
-				if self.decks[id.index()].looping.is_none()
-					&& self.queues.cuts_early(id, position, trim)
-				{
-					// **Stop**, not `Ended`, and that is the whole difference from the branch
-					// above: nothing has been consumed here — the file is still in the player
-					// and still playing — so it is the same rewind the button does, and the
-					// handover replaces the track a moment later. Doing nothing would leave the
-					// tail audible under the next track if the load failed.
-					let notice = self.decks[id.index()].moved(id, deck::Event::Stop, &self.engine);
-					self.noted(notice);
-					ended.push(id);
-				}
-			}
+		for (id, notice) in over {
+			self.noted(notice);
+			ended.push(id);
 		}
-
-		// After the loop, not inside it: `advance` loads, and loading is a `&mut self` call
-		// that would fight the engine borrow above.
+		// Once every notice is in: a handover has one of its own, about the track it loaded.
 		Task::batch(ended.into_iter().map(|id| self.advance(id)))
 	}
 
@@ -1909,7 +1790,7 @@ impl Clecta {
 		// Without a device every load is refused, and the skipping below would empty the
 		// queues one refusal at a time. `poll_players` already stops short of here then; this
 		// says so where it matters.
-		if self.engine.is_none() {
+		if !self.decks.has_device() {
 			return Task::none();
 		}
 
@@ -2160,7 +2041,7 @@ impl Clecta {
 
 	/// A player's track out, leaving it empty.
 	fn unload(&mut self, id: DeckId) {
-		self.decks[id.index()].unloaded(id, &self.engine);
+		self.decks.unloaded(id);
 		self.notice = format!("{}: unloaded", id.label());
 	}
 
@@ -2303,38 +2184,6 @@ impl Clecta {
 		}
 	}
 
-	/// Apply a transport event to both the model and the audio thread, in that order of
-	/// authority: the state machine decides, the engine follows.
-	/// Move a player's playhead to a fraction of its track, and change nothing else.
-	///
-	/// Not a `deck::Event`, and deliberately not routed through `transition`: seeking is
-	/// the one thing that moves a player without moving its transport. Playing keeps
-	/// playing from the new place, paused stays paused there. The state machine of §7 has
-	/// no edge for this because there is no edge to have.
-	fn seek(&mut self, id: DeckId, fraction: f32) {
-		// No track, or a stream the decoder could give no length for (PLAN §7): there is
-		// nothing for a fraction to be a fraction of. The widget already declines to send
-		// this in that case; the guard is here because the message can outlive the frame
-		// that produced it.
-		let Some(total) = self.decks[id.index()]
-			.track
-			.as_ref()
-			.and_then(|track| track.duration)
-		else {
-			return;
-		};
-
-		// A range test rather than a clamp: `f32::clamp` passes a `NaN` through and
-		// `Duration::mul_f32` panics on one. Same reasoning as `waveform::seek_fraction`,
-		// which is what makes this second check cheap rather than redundant — it is the
-		// boundary of the module that does the multiplying.
-		if !(0.0..=1.0).contains(&fraction) {
-			return;
-		}
-
-		self.seek_to(id, total.mul_f32(fraction));
-	}
-
 	/// Move a player's playhead to a place, which is what both gestures come down to: the
 	/// strip works in fractions of a width, the two buttons above it work in seconds
 	/// (PLAN §14c).
@@ -2347,70 +2196,13 @@ impl Clecta {
 	/// which was already true of a click on the strip and is why the rule lives here rather
 	/// than on the buttons that made it obvious.
 	fn seek_to(&mut self, id: DeckId, to: Duration) {
-		let notice = self.decks[id.index()].seek(id, to, &self.engine);
+		let notice = self.decks.seek(id, to);
 		self.noted(notice);
-	}
-
-	/// Sync. (Q93, Q94): this player's rate set so its tempo is the other's, and — while both
-	/// play — its playhead moved at most half a beat, so its beats fall on the other's.
-	///
-	/// Only while both play, because a phase is a place in time: lined up against a paused
-	/// player, the beats would be out again the moment either started. Beats, not bars: which
-	/// beat starts a bar is a guess (PLAN §14f).
-	fn sync(&mut self, id: DeckId) {
-		let other = id.other();
-		let Some(rate) = ui::deck::sync_rate(
-			self.tempo(id),
-			self.tempo(other),
-			self.decks[other.index()].rate,
-		) else {
-			return;
-		};
-		self.decks[id.index()].rated(id, rate, &self.engine);
-		self.dirty = true;
-
-		if !(self.decks[id.index()].is_playing() && self.decks[other.index()].is_playing()) {
-			return;
-		}
-		// Both playheads read now, from the engine, rather than from the last tick: the two
-		// have to be from the same instant, and the tick's can be 50 ms old.
-		let to = match (&self.engine, self.grid(id), self.grid(other)) {
-			(Some(engine), Some(own), Some(theirs)) => {
-				own.aligned(engine.position(id), theirs, engine.position(other))
-			}
-			_ => None,
-		};
-		if let Some(to) = to {
-			// In a loop, the same beat of it: half a beat back from its first is out of it (Q101).
-			let looping = self.decks[id.index()].looping;
-			self.seek_to(id, looping.map_or(to, |looping| looping.around(to)));
-		}
-	}
-
-	/// How long a beat of the loaded track is, and `None` with no tempo to say (Q101).
-	fn beat(&self, id: DeckId) -> Option<Duration> {
-		grid::beat(self.tempo(id)?)
-	}
-
-	/// Where a cue point or a loop put down now goes (Q100): on the nearest beat while the track
-	/// plays, since a hand is never on it to the millisecond, and exactly where the playhead was
-	/// left when it does not, since somebody put it there.
-	fn here(&self, id: DeckId) -> Duration {
-		let deck = &self.decks[id.index()];
-		// The engine's, not the last tick's, which can be 50 ms old.
-		let at = self
-			.engine
-			.as_ref()
-			.map_or(deck.position, |engine| engine.position(id));
-		match self.grid(id) {
-			Some(grid) if deck.is_playing() => grid.nearest(at),
-			_ => at,
-		}
 	}
 
 	/// A cue-point pad pressed (Q100): there if it is set, and set here if it is not.
 	fn cue_point(&mut self, id: DeckId, pad: usize) {
-		let Some(track) = &self.decks[id.index()].track else {
+		let Some(track) = &self.decks[id].track else {
 			return;
 		};
 		let path = track.path.clone();
@@ -2418,7 +2210,7 @@ impl Clecta {
 			self.seek_to(id, Duration::from_millis(u64::from(at)));
 			return;
 		}
-		let Ok(at) = u32::try_from(self.here(id).as_millis()) else {
+		let Ok(at) = u32::try_from(self.decks.here(id, self.tempo(id)).as_millis()) else {
 			return;
 		};
 		self.cue_points.entry(path).or_default()[pad] = Some(at);
@@ -2431,7 +2223,7 @@ impl Clecta {
 	}
 
 	fn transport(&mut self, id: DeckId, event: deck::Event) {
-		let notice = self.decks[id.index()].moved(id, event, &self.engine);
+		let notice = self.decks.moved(id, event);
 		self.noted(notice);
 	}
 
@@ -2452,21 +2244,13 @@ impl Clecta {
 			return None;
 		}
 
-		let Some(engine) = self.engine.as_ref() else {
-			self.notice = "no audio device — press Reconnect audio".to_string();
-			return None;
-		};
-
-		match engine.load(id, &path) {
+		match self.decks.load(id, &path) {
 			Ok(duration) => {
 				self.notice = format!("{}: {}", id.label(), fsio::name_of(&path));
-				self.decks[id.index()].loaded(path.clone(), duration);
 				Some(scan_track(id, path, duration, self.cache.clone()))
 			}
-			// `{error:#}` prints the anyhow chain on one line, which is what turns
-			// "cannot decode x.mp4" into "cannot decode x.mp4: unsupported codec".
-			Err(error) => {
-				self.notice = format!("{}: {error:#}", id.label());
+			Err(notice) => {
+				self.notice = notice;
 				None
 			}
 		}
@@ -2529,64 +2313,20 @@ impl Clecta {
 	/// Q89). By hand — the button — a failure says so; the retry timer's says nothing, or the
 	/// notice line would read "no audio" afresh every second.
 	fn reconnect(&mut self, by_hand: bool) -> Task<Message> {
-		let watching = match open_engine(self.generation + 1) {
+		match open_engine(self.generation + 1) {
 			Ok((engine, watching)) => {
 				self.notice = format!("audio device: {}", engine.description());
-				self.engine = Some(engine);
 				self.generation += 1;
+				let notice = self.decks.reopened(engine);
+				self.noted(notice);
 				watching
 			}
 			Err(error) => {
 				if by_hand {
 					self.notice = format!("no audio: {error:#}");
 				}
-				return Task::none();
+				Task::none()
 			}
-		};
-
-		self.apply_gains();
-		// A fresh `Engine` starts both players at the track's own speed with no lock, so a
-		// reconnect has to say what the sliders say — or the model would read 150% while the
-		// audio ran at 100% (PLAN §7c).
-		self.apply_rates();
-
-		// A new device means new players, so whatever was loaded is gone from the audio
-		// side even though the model still lists it — and the model is right about where.
-		for id in DeckId::ALL {
-			if let Some(notice) = self.decks[id.index()].reopened(id, &self.engine) {
-				self.notice = notice;
-			}
-		}
-
-		watching
-	}
-
-	/// Push both rate sliders and both locks to a device that has not been told yet — a fresh
-	/// `Engine` at startup, or a re-opened one (PLAN §7c).
-	///
-	/// Not called when a slider *moves*: that is `Deck::rated`'s job, which pairs the model and
-	/// the audio the way every other control does (Q48). This is only the catching-up, and it
-	/// goes through the same two methods rather than round the side of them, so a rate at the
-	/// slider's pause end stays paused across a reconnect.
-	fn apply_rates(&mut self) {
-		for id in DeckId::ALL {
-			let deck = &mut self.decks[id.index()];
-			let (rate, locked) = (deck.rate, deck.key_lock);
-			deck.locked(id, locked, &self.engine);
-			self.decks[id.index()].rated(id, rate, &self.engine);
-		}
-	}
-
-	/// Push the collapsed gains to both players. Called after anything that can change
-	/// one, because the crossfader always changes both (PLAN §8).
-	fn apply_gains(&self) {
-		if let Some(engine) = self.engine.as_ref() {
-			engine.set_gains(mixer::gains(
-				self.decks[0].fader,
-				self.decks[1].fader,
-				self.crossfader,
-				self.curve,
-			));
 		}
 	}
 
@@ -2669,21 +2409,17 @@ impl Clecta {
 	/// readout and every row (PLAN §14d) — so halving a tempo by hand halves the beats drawn.
 	fn rhythm_band(&self) -> Element<'_, Message> {
 		let lane = |id: DeckId| {
-			let deck = &self.decks[id.index()];
+			let deck = &self.decks[id];
 			ui::rhythm::Lane {
 				envelope: &deck.rhythm.envelope,
 				position: deck.position,
 				rate: deck.rate,
-				grid: self.grid(id),
+				grid: deck.grid(self.tempo(id)),
 				points: self.points(id),
 				looping: deck.looping,
 				loaded: deck.transport.has_track(),
-				// The audio really moving: the hold and the slider's pause end both leave the
-				// transport saying Playing over a paused device (Q95, PLAN §7c).
-				running: deck.is_playing()
-					&& self.holding != Some(id)
-					&& deck.rate >= deck::RATE_FLOOR,
-				clock: self.engine.as_ref().map(|engine| engine.clock(id)),
+				running: self.decks.running(id),
+				clock: self.decks.clock(id),
 			}
 		};
 		let label = |id: DeckId| {
@@ -2733,9 +2469,7 @@ impl Clecta {
 	/// is what makes dragging the divider grow the queues rather than pad the players with
 	/// empty space.
 	fn decks_view(&self) -> Element<'_, Message> {
-		let ring = self
-			.drag
-			.ring(deck::idle_target(&self.decks[0], &self.decks[1]));
+		let ring = self.drag.ring(self.decks.idle_target());
 		// Asked once for all three queues: they each draw the same two add buttons, and the
 		// answer is a property of the files pane rather than of any queue.
 		let addable = self.browser.has_media_selection();
@@ -2767,12 +2501,7 @@ impl Clecta {
 			]
 			.spacing(8),
 			column![
-				container(ui::mixer::view(
-					&self.decks[0],
-					&self.decks[1],
-					self.crossfader,
-					self.curve,
-				)),
+				container(ui::mixer::view(&self.decks)),
 				queue(QueueId::Shared),
 			]
 			.spacing(8)
@@ -2805,23 +2534,21 @@ impl Clecta {
 		let sweep = self.phase();
 		// Looked up by path rather than kept on the `Deck`, because the same answer is wanted
 		// for tracks that are in no player at all (PLAN §14c).
-		let trim = self.decks[id.index()]
+		let trim = self.decks[id]
 			.track
 			.as_ref()
 			.and_then(|track| self.known.trim(&track.path));
 		let tempo = self.tempo(id);
-		let other = id.other();
-		let sync =
-			ui::deck::sync_rate(tempo, self.tempo(other), self.decks[other.index()].rate).is_some();
+		let sync = self
+			.decks
+			.sync_rate(id, tempo, self.tempo(id.other()))
+			.is_some();
 		// Not corrected, unlike the tempo beside it: a key cannot be typed in (PLAN §14d is
 		// about halved and doubled tempos), so the detector's answer is the only one there is.
-		let key = self.decks[id.index()]
-			.track
-			.as_ref()
-			.and_then(|track| track.key);
+		let key = self.decks[id].track.as_ref().and_then(|track| track.key);
 		let panel = ui::deck::view(
 			id,
-			&self.decks[id.index()],
+			&self.decks[id],
 			trim,
 			tempo,
 			key,
@@ -2845,28 +2572,19 @@ impl Clecta {
 	/// slider's readout and Sync. (Q93) both work from the number the user believes, which is
 	/// the corrected one where there is one.
 	fn tempo(&self, id: DeckId) -> Option<f32> {
-		self.decks[id.index()].track.as_ref().and_then(|track| {
+		self.decks[id].track.as_ref().and_then(|track| {
 			ui::corrected_tempo(&self.tempos, &track.path, Some(track.tempo)).flatten()
 		})
 	}
 
 	/// The loaded track's cue points (Q100), for its pads, its strip and its lane in the band.
 	fn points(&self, id: DeckId) -> CuePoints {
-		self.decks[id.index()]
+		self.decks[id]
 			.track
 			.as_ref()
 			.and_then(|track| self.cue_points.get(&track.path))
 			.copied()
 			.unwrap_or_default()
-	}
-
-	/// Where the loaded track's beats fall: the band draws them (PLAN §14f), and Sync. lines
-	/// them up (Q94). The corrected tempo, so halving one by hand halves both.
-	fn grid(&self, id: DeckId) -> Option<Grid> {
-		Some(Grid {
-			bpm: self.tempo(id)?,
-			downbeat: self.decks[id.index()].rhythm.downbeat?,
-		})
 	}
 
 	/// One line: what just happened, and the way out when the audio device is gone.
@@ -2895,7 +2613,7 @@ impl Clecta {
 		.height(STATUS_HEIGHT)
 		.align_y(iced::Center);
 
-		if self.engine.is_none() {
+		if !self.decks.has_device() {
 			bar = bar.push(
 				button(text("Reconnect audio").size(12))
 					.padding([2, 8])

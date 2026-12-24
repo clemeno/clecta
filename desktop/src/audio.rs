@@ -1463,7 +1463,7 @@ pub(crate) mod tests {
 	/// An engine nobody but the test listens to, at `rate` Hz stereo, with a thread draining its
 	/// mixer as the device would: the engine, the samples pulled so far, and what stops the thread
 	/// and hands the mixer back.
-	fn drained(
+	pub(crate) fn drained(
 		rate: u32,
 	) -> (
 		Engine,
