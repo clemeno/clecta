@@ -1054,8 +1054,9 @@ bars: which beat starts a bar is a guess, and a bar out by one is a nudge nobody
 flow it is for, with no headphone cue (§14): start the incoming track with the crossfader on
 the other side, press Sync., watch the ticks meet in the band, then fade across — the jump is
 never heard. `ponytail:` the seek's own latency is not compensated, so the other track has moved
-on by however long the decoder took to land; a few milliseconds on a file that seeks directly,
-unmeasured. Measuring the slip after the seek and correcting it once is the upgrade if it shows.
+on by however long the decoder took to land: 10 ms on average and 24 at worst over forty presses on
+two WAVs (2026-12-24), part of it the playhead's own steps, which are 23 ms on a mono file. Measuring
+the slip after the seek and correcting it once is the upgrade if it shows.
 
 **The nudges, `«` and `»`** (Q94), sit after Sync. Held, the player runs 4% slower or faster;
 let go, it is back on the slider's rate. That is what is left after a Sync., a drift over a
