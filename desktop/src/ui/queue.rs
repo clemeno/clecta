@@ -87,21 +87,26 @@ pub fn view<'a>(
 	let edge = dragging.as_ref().and_then(|drag| drag.edge);
 	let held = dragging.is_some();
 
-	let panel = container(
-		column![
-			edging(id, header(id, addable), true, held, edge == Some(true)),
-			switches(id, queue),
-			scrollable(rows(id, queue, held, insertion, scroll, tempos))
-				// Or the bar is drawn over the running time, which is the one column flush with
-				// this edge (PLAN §9).
-				.spacing(ui::SCROLLBAR_GAP)
-				.id(scroll_id(id))
-				.on_scroll(move |viewport| Message::QueueScrolled(id, viewport.absolute_offset().y))
-				.height(Fill),
-			edging(id, footer(id, queue), false, held, edge == Some(false)),
-		]
-		.spacing(4),
-	)
+	let content = column![
+		edging(id, header(id, addable), true, held, edge == Some(true)),
+		switches(id, queue),
+		scrollable(rows(id, queue, held, insertion, scroll, tempos))
+			// Or the bar is drawn over the running time, which is the one column flush with
+			// this edge (PLAN §9).
+			.spacing(ui::SCROLLBAR_GAP)
+			.id(scroll_id(id))
+			.on_scroll(move |viewport| Message::QueueScrolled(id, viewport.absolute_offset().y))
+			.height(Fill),
+		edging(id, footer(id, queue), false, held, edge == Some(false)),
+	]
+	.spacing(4);
+
+	// A cue is its player's, down to the rows picked in it. The panel round it is not: its ring says
+	// which list the keyboard means, and looks the same on all four (Q104).
+	let panel = container(match id {
+		QueueId::Cue(player) => ui::of_player(player, content),
+		QueueId::Shared => content.into(),
+	})
 	.style(move |theme: &Theme| ui::panel_style(theme, focused))
 	.padding(6)
 	.height(Fill);

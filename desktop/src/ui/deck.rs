@@ -65,11 +65,11 @@ pub fn view(
 			.on_press_maybe(enabled.then_some(Message::Transport(id, event)))
 	};
 
-	container(
+	let panel = container(
 		column![
 			row![
 				// As tall as the two lines beside it.
-				text(id.number()).size(34),
+				text(id.number()).size(34).style(text::primary),
 				column![
 					text(state_label(deck.transport)).size(13),
 					text(ui::elide_middle(deck.title(), TITLE_CHARS)).size(16),
@@ -165,11 +165,11 @@ pub fn view(
 	)
 	.style(move |theme: &Theme| panel_style(theme, ring))
 	.padding(12)
-	.width(Fill)
-	// Shrink, not `Fill`: every row above is a fixed size, so filling would only pad the
-	// panel with empty space — and the queue below it is what should take the room a
-	// divider drag adds (PLAN §7a).
-	.into()
+	// The height is left to shrink, not `Fill`: every row above is a fixed size, so filling
+	// would only pad the panel with empty space — and the queue below it is what should take
+	// the room a divider drag adds (PLAN §7a).
+	.width(Fill);
+	ui::of_player(id, panel)
 }
 
 /// The panel, plus the drop ring when this is the player a release would land on.

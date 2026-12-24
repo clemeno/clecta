@@ -779,7 +779,7 @@ impl Clecta {
 	}
 
 	fn theme(&self) -> Theme {
-		Theme::Dark
+		ui::THEME
 	}
 
 	fn subscription(&self) -> Subscription<Message> {
@@ -2688,9 +2688,13 @@ impl Clecta {
 			}
 		};
 		let label = |id: DeckId| {
-			container(text(id.number()).size(26))
-				.height(ui::rhythm::LANE)
-				.center_y(ui::rhythm::LANE)
+			let number = text(id.number()).size(26).style(text::primary);
+			ui::of_player(
+				id,
+				container(number)
+					.height(ui::rhythm::LANE)
+					.center_y(ui::rhythm::LANE),
+			)
 		};
 
 		container(

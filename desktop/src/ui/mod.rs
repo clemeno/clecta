@@ -19,9 +19,44 @@ pub mod waveform;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use iced::theme::Palette;
+use iced::widget::themer;
+use iced::{Color, Element, Theme, color};
+
+use crate::app::Message;
+use crate::deck::DeckId;
 use crate::waveform::Key;
+
+/// The app's theme, for everything that is not one player's.
+pub const THEME: Theme = Theme::Dark;
+
+/// Each player's own color (Q104), a cyan and a magenta. Chosen by measuring them against each other
+/// and every color they are drawn beside: the common blue, the playhead's red, a cue point's amber,
+/// the music's green and the gray of what is still to play.
+const PLAYER_COLORS: [Color; 2] = [color!(0x1fc7d4), color!(0xe07be0)];
+
+/// The app's theme with a player's color as its accent: a button, a slider or a waveform in it is
+/// that player's without knowing so.
+pub fn player_theme(id: DeckId) -> &'static Theme {
+	static THEMES: LazyLock<[Theme; 2]> = LazyLock::new(|| {
+		PLAYER_COLORS.map(|primary| {
+			let palette = Palette {
+				primary,
+				..THEME.palette()
+			};
+			Theme::custom("Player", palette)
+		})
+	});
+	&THEMES[id.index()]
+}
+
+/// Something of one player's, in its color (Q104).
+pub fn of_player<'a>(id: DeckId, content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+	themer(Some(player_theme(id).clone()), content).into()
+}
 
 /// How many rows a scrolling list builds per frame, however long it is (PLAN §9).
 ///
@@ -623,6 +658,28 @@ mod tests {
 		// A file nobody corrected is left exactly as it was found, in all three of its states.
 		for detected in [None, Some(None), Some(Some(128.0))] {
 			assert_eq!(corrected_tempo(&corrections, &alone, detected), detected);
+		}
+	}
+
+	#[test]
+	fn a_players_color_can_be_read_on_and_told_from_the_common_one() {
+		let common = THEME.extended_palette();
+		for id in DeckId::ALL {
+			let palette = player_theme(id).extended_palette();
+			let accent = palette.primary.base;
+
+			// The accent, and nothing else, is the player's own.
+			assert_ne!(accent.color, common.primary.base.color, "{id:?}");
+			assert_eq!(palette.danger, common.danger, "{id:?}");
+			assert_eq!(palette.background, common.background, "{id:?}");
+
+			// WCAG's floors: 3 for a shape on its background, 4.5 for text on a button.
+			let bed = accent
+				.color
+				.relative_contrast(palette.background.weakest.color);
+			let label = accent.text.relative_contrast(accent.color);
+			assert!(bed >= 3.0, "{id:?}: {bed} on the waveform's bed");
+			assert!(label >= 4.5, "{id:?}: {label} for a button's label");
 		}
 	}
 

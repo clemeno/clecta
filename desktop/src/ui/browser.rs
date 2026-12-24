@@ -171,9 +171,10 @@ fn header(
 	let selected = browser.selected_media().len();
 
 	let load_into = move |id: DeckId| {
-		button(text(load_label(id, selected)).size(12))
+		let load = button(text(load_label(id, selected)).size(12))
 			.padding([3, 8])
-			.on_press_maybe((selected > 0).then_some(Message::LoadSelected(id)))
+			.on_press_maybe((selected > 0).then_some(Message::LoadSelected(id)));
+		ui::of_player(id, load)
 	};
 
 	column![

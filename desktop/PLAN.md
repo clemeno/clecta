@@ -2820,7 +2820,7 @@ Printing the palette is what settled it, and the four roles are now picked by co
 |---|---|---|
 | the bed | `background.weakest` | `#323439`, darker than the panel's `#43464e` |
 | not yet played | `secondary.base` | `#878a90` |
-| already played | `primary.base` | `#5865f2` |
+| already played | `primary.base` | `#5865f2`, and since Q104 the player's own color |
 | the playhead | `danger.base` | `#c3423f` |
 
 The empty strip gained a flat centre line at the same time, for the same reason: a bare
@@ -3413,7 +3413,7 @@ downbeat.
   beat: only its two ends showed.
 - A **cue point** is a full-height amber line and a **loop** an amber tint, over both: the
   strip's own marks (§7d), close enough here to see which beat they are on.
-- Played audio is `primary` and audio still to come is `secondary`, with the playhead in
+- Played audio is the player's `primary` (Q104) and audio still to come is `secondary`, with the playhead in
   `danger`: the strip's roles, so the two read as one design.
 
 **A press on a lane holds its player** (Q95), like a hand on a record: the audio pauses where
@@ -3601,6 +3601,7 @@ decided.
 | Q101 | How a loop goes round | **From memory, not by seeking back each round; the user asked for loops (2026-12-23).** Whole beats, 1 to 32, 4 to begin with. A seek per round would read the file on the audio thread, and a WebM without cues cannot seek back at all (Q86). So the piece is decoded once on its own thread, like a scratch's groove (Q98), while the track's decoder waits where it is. Checked against straight playback on real files: an MP3 and an M4A line up to the frame, a WebM is a constant 1 ms off, as after every seek in one. The size is the player's, survives a load and is not saved. Ended by a seek outside it, and never handed over early | §7d, §7b |
 | Q102 | What moving a loop does to what is playing | **As little as it can: the loop moves by one beat, and the player is never sent anywhere; the user asked for the two buttons (2026-12-24).** Moved ahead of the playhead, the track plays on into it; moved behind, the player rejoins it a whole number of rounds back, so on the same part of the beat, as when a loop's audio lands late (Q101). Rejected: a seek per press, a break in the sound even when the playhead is still inside. A loop can now sit any distance behind the decoder, so its audio is decoded as far as that, not only for the longest loop | §7d |
 | Q103 | How short a loop can be | **A thirty-second of a beat, by `/2` below 1: 1/2, 1/4, 1/8, 1/16, 1/32; the user asked for it (2026-12-24).** Revisits Q101's whole beats. That is 15 ms at 125 BPM, shorter than one block of the key lock and close to the seam, so the seam is at most half the loop, the playhead allows for several rounds a block, and the rhythm band draws the reading itself instead of gliding between two. The start is still the nearest whole beat, where the attack is. A track let out of one is wherever it was in the beat, and Sync. puts it back. Rejected: a silent playhead running on underneath, to come back in time by itself, which nobody asked for | §7d, §14f |
+| Q104 | How a player's things are told from the other's | **By color: Player 1 cyan `#1fc7d4`, Player 2 magenta `#e07be0`, and everything common stays the app's blue; the user asked for it (2026-12-24).** Each player has a theme of its own, the app's with another `primary`, put round its panel, its cue, its fader, its end of the crossfader and the button that loads into it (`ui::of_player`), so nothing inside is styled by hand; the rhythm band reads the same theme for its lanes. The two were picked by measuring (Q10), each as far from the other as from the common blue, the playhead's red, a cue point's amber and the gray of what is still to play. Meanings keep their color in both: amber, red, green, and the ring round the list the keyboard acts on, which stays blue on a player's cue too | §14a, §14f, §9a |
 
 Nothing is open. Q5 and Q6 were the two the plan deliberately left for a compiler to
 answer; both were settled by a throwaway spike, which is now deleted — what it proved

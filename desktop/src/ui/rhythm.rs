@@ -30,6 +30,7 @@ use crate::stretch::Shared;
 
 use crate::deck::{DeckId, Loop};
 use crate::settings::CuePoints;
+use crate::ui::player_theme;
 use crate::ui::waveform::{LOOP_TINT, POINT};
 use crate::waveform::RHYTHM_STEP;
 
@@ -197,7 +198,7 @@ fn lane_at(lanes: &[Lane<'_>; 2], y: f32) -> Option<DeckId> {
 }
 
 /// The colours are roles from the palette, like the strip's — and the same roles where the
-/// meaning is the same, so the two read as one design: played in `primary`, to come in
+/// meaning is the same, so the two read as one design: played in the player's `primary`, to come in
 /// `secondary`, the playhead in `danger`. A beat tick is the background's stronger shade, at
 /// the lane's edges and under the music; a bar line is the text colour at half strength, over
 /// it — checked on a screenshot, where a bar line drawn under the music read as a beat tick.
@@ -370,6 +371,11 @@ where
 
 		let shown = tree.state.downcast_ref::<State>().shown;
 		for (index, lane) in self.lanes.iter().enumerate() {
+			let played = player_theme(DeckId::ALL[index])
+				.extended_palette()
+				.primary
+				.base
+				.color;
 			let top = bounds.y + index as f32 * (LANE + GAP);
 			let middle = top + LANE / 2.0;
 			let rate = f64::from(lane.rate).max(MIN_RATE);
@@ -435,7 +441,7 @@ where
 						height: half * 2.0,
 					},
 					if (column as f32) < centre {
-						palette.primary.base.color
+						played
 					} else {
 						palette.secondary.base.color
 					},
