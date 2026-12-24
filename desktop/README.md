@@ -39,9 +39,9 @@ cargo build --release --target x86_64-apple-darwin
   buttons each. Stop is a rewind, not a `Player::stop()`: the track stays loaded and plays
   again from the top (PLAN §7). Unload empties the player — asking first only when it is
   playing, since that is the one case where the button cuts sound (Q60).
-- **A color per player.** Player 1 is cyan and Player 2 magenta: the number, the panel, the lane in
-  the rhythm band, the cue, the fader and the button that loads into it. What the two share stays
-  blue (PLAN Q104).
+- **A color per player.** Player 1 is blue and Player 2 pink: the number, the panel, the lane in
+  the rhythm band, the cue, the fader and the button that loads into it. What the two share is
+  violet (PLAN Q104, Q109).
 - **A waveform per player.** The whole file is scanned once when it loads, on a thread of
   its own, and the strip fills in when it lands — around a third of a second for a
   three-minute track. The player is playable the whole time, and a band sweeps the strip

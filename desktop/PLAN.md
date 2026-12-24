@@ -308,14 +308,14 @@ this one keeps the desktop-only ones.
 │  │   PLAYER 1      │  │    MIXER      │  │   PLAYER 2      │   §7, §8     │
 │  │  track name     │  │  ▮ fader 1    │  │  track name     │              │
 │  │  00:42 / 03:15  │  │  ▮ fader 2    │  │  ── no track ── │              │
-│  │  ▶  ⏸  ⏹        │  │  ◄─ X-fade ─► │  │  ▶  ⏸  ⏹        │              │
+│  │  ►  ❚❚  ■       │  │  ◄─ X-fade ─► │  │  ►  ❚❚  ■       │              │
 │  └─────────────────┘  └───────────────┘  └─────────────────┘              │
 ├════════════════════════ draggable splitter ═══════════════════════════════┤
 │  ┌──────────────────────────────────────────┐ ║ ┌───────────────────────┐ │
 │  │ FILES — /Users/cme/Music/set             │ ║ │ ▾ /                   │ │
 │  │  ♪ 01 opener.flac        8.2 MB  2026-… │ ║ │   ▾ Users             │ │
 │  │  ♪ 02 build.mp3          6.1 MB  2026-… │ ║ │     ▾ cme             │ │
-│  │  ▶ 03 clip.mp4          41.0 MB  2026-… │ ║ │       ▸ Documents     │ │
+│  │  ► 03 clip.mp4          41.0 MB  2026-… │ ║ │       ▸ Documents     │ │
 │  │    notes.txt             1.1 KB  2026-… │ ║ │       ▾ Music     ◄── │ │
 │  └──────────────────────────────────────────┘ ║ └───────────────────────┘ │
 │                                          §9   ▲ splitter    [◧ fold]      │
@@ -2807,7 +2807,7 @@ Two deliberate consequences:
   and would alias into a grey smear.
 - **It is implemented for the concrete `Theme`**, not a generic one, because the colours
   are read from its palette. Naming roles rather than colours is what keeps the strip
-  legible if the theme ever stops being `Dark`.
+  legible when the theme changes, as it did in Q109.
 
 `advanced` is a *feature toggle* on crates already in the tree — turning it on adds nothing
 to `Cargo.lock`, which is checked. The waveform costs no supply chain (§12).
@@ -2826,12 +2826,12 @@ one pixel wide.
 
 Printing the palette is what settled it, and the four roles are now picked by comparing:
 
-| part | role | dark theme |
+| part | role | value since Q109 |
 |---|---|---|
-| the bed | `background.weakest` | `#323439`, darker than the panel's `#43464e` |
-| not yet played | `secondary.base` | `#878a90` |
-| already played | `primary.base` | `#5865f2`, and since Q104 the player's own color |
-| the playhead | `danger.base` | `#c3423f` |
+| the bed | `background.weakest` | `#252525`, darker than the panel's `#373737` |
+| not yet played | `secondary.base` | `#8d8d8d` |
+| already played | `primary.base` | the player's own color (Q104), `#3dadff` or `#f849c1` |
+| the playhead | `danger.base` | `#f24822` |
 
 The empty strip gained a flat centre line at the same time, for the same reason: a bare
 rectangle reads as broken rather than as waiting, and "waiting" is the honest state for
@@ -3112,7 +3112,7 @@ occasionally longer than the set.
 
 Q14 said a seek changes nothing about the transport, and that is still right for `Playing` and
 `Paused`. `Stopped` is the one that was lying. In this app it means *at the top of the track* —
-it is what **⏹** rewinds to and what every load lands on — so a player labelled "stopped"
+it is what **■** rewinds to and what every load lands on — so a player labelled "stopped"
 sitting at 1:30 is the label promising something Play will not do.
 
 That was already reachable by clicking the strip of a stopped player; the two buttons only made
@@ -3611,11 +3611,12 @@ decided.
 | Q101 | How a loop goes round | **From memory, not by seeking back each round; the user asked for loops (2026-12-23).** Whole beats, 1 to 32, 4 to begin with. A seek per round would read the file on the audio thread, and a WebM without cues cannot seek back at all (Q86). So the piece is decoded once on its own thread, like a scratch's groove (Q98), while the track's decoder waits where it is. Checked against straight playback on real files: an MP3 and an M4A line up to the frame, a WebM is a constant 1 ms off, as after every seek in one. The size is the player's, survives a load and is not saved. Ended by a seek outside it, and never handed over early | §7d, §7b |
 | Q102 | What moving a loop does to what is playing | **As little as it can: the loop moves by one beat, and the player is never sent anywhere; the user asked for the two buttons (2026-12-24).** Moved ahead of the playhead, the track plays on into it; moved behind, the player rejoins it a whole number of rounds back, so on the same part of the beat, as when a loop's audio lands late (Q101). Rejected: a seek per press, a break in the sound even when the playhead is still inside. A loop can now sit any distance behind the decoder, so its audio is decoded as far as that, not only for the longest loop | §7d |
 | Q103 | How short a loop can be | **A thirty-second of a beat, by `/2` below 1: 1/2, 1/4, 1/8, 1/16, 1/32; the user asked for it (2026-12-24).** Revisits Q101's whole beats. That is 15 ms at 125 BPM, shorter than one block of the key lock and close to the seam, so the seam is at most half the loop, the playhead allows for several rounds a block, and the rhythm band draws the reading itself instead of gliding between two. The start is still the nearest whole beat, where the attack is. A track let out of one is wherever it was in the beat, and Sync. puts it back. Rejected: a silent playhead running on underneath, to come back in time by itself, which nobody asked for | §7d, §14f |
-| Q104 | How a player's things are told from the other's | **By color: Player 1 cyan `#1fc7d4`, Player 2 magenta `#e07be0`, and everything common stays the app's blue; the user asked for it (2026-12-24).** Each player has a theme of its own, the app's with another `primary`, put round its panel, its cue, its fader, its end of the crossfader and the button that loads into it (`ui::of_player`), so nothing inside is styled by hand; the rhythm band reads the same theme for its lanes. The two were picked by measuring (Q10), each as far from the other as from the common blue, the playhead's red, a cue point's amber and the gray of what is still to play. Meanings keep their color in both: amber, red, green, and the ring round the list the keyboard acts on, which stays blue on a player's cue too | §14a, §14f, §9a |
+| Q104 | How a player's things are told from the other's | **By color: Player 1 blue `#3dadff`, Player 2 pink `#f849c1`, and everything common stays the app's violet; the user asked for it (2026-12-24).** They were a cyan and a magenta over a common blue until Q109 repainted the app. Each player has a theme of its own, the app's with another `primary`, put round its panel, its cue, its fader, its end of the crossfader and the button that loads into it (`ui::of_player`), so nothing inside is styled by hand; the rhythm band reads the same theme for its lanes. The two were picked by measuring (Q10), each as far from the other as from the common violet, the playhead's red, a cue point's amber and the gray of what is still to play. Meanings keep their color in both: amber, red, green, and the ring round the list the keyboard acts on, which stays violet on a player's cue too | §14a, §14f, §9a |
 | Q105 | Where the arithmetic of beats lives | **In `grid.rs`, pure, with the band only drawing it.** The grid was born in `ui/rhythm.rs` as something to draw, which is where Q42 puts a view's own decision. Then Sync. (Q94), the cue points (Q100) and the loops (Q101) came to land on it, so the app was asking a view where the beats are, and the length of a beat was worked out in three places, each with its own guard against a tempo that is none. One `period` now, behind `beat`, `Grid::beats`, `Grid::nearest` and `Grid::aligned`, and "on the nearest beat" has a test, which it had not inside the app. `Loop` stays on the deck: it carries the beat it was made with, and asks the grid nothing | §14f, §7c, §7d, Q42 |
 | Q106 | Who holds the two decks and the engine | **One module, `decks.rs`, as Q47 did for the three queues.** Rate, Sync., nudge, hold, scratch, loops and the device's return each came with a method on `Deck` taking the engine, an arm in the app that looked the deck up by index and passed the engine along, and often a field of the app's: 48 lookups, 19 hand-overs of the engine, and "is the record really turning" written in both files. `Decks` owns the pair, the engine, the crossfader and whose nudge or hold it is. The app reads a deck by indexing and **cannot change one that way**: there is no `IndexMut`, so a change that skips the audio does not compile. What the decks cannot know comes in with the call, as in Q76 and Q78: a corrected tempo, and whether a queue cuts in early. This revises one word of Q48, whose engine was "passed in": `Deck` still takes it and still pairs each decision with its effect, and `None` is still the whole state machine, but only `Decks` passes it. The engine's stand-in in the tests is the one Q84 made, a real engine whose mixer a thread drains, so no trait was added. The handover stays where Q78 put it, and `advance` in the app, for the load is followed by a scan and a notice | §7, §8, §11, Q47, Q48, Q55, Q78 |
 | Q107 | How decoded audio is handed to the audio thread | **Through one type, `Lent`, for the hand (Q98) and the loop (Q101) alike.** Both want the same thing: a piece of the file decoded on a thread of its own, there for the audio thread to take without ever waiting, and dropped if it is not wanted any more when it lands. Each had its own number, slot and rule for "not wanted", and the loop's was wrong by a hair: it emptied the slot, let go of the lock, and only then counted, so the last loop's audio landing in between passed for the new one's. A test that lands grooves as fast as a thread can failed on that order and holds on this one, which does both under the lock. What differs is said by who gives up and when: a new source for the hand, any change of loop for the loop. `Engine::lend` is the one place a thread is started for it. `stretch.rs` moved inside `audio` with it, because its interface was open to the whole app: the rhythm band could have set the rate or dropped a loop, and used three methods of fourteen. Now only `audio` can call the rest, and the compiler says so | §7c, §7d, Q98, Q101 |
 | Q108 | How the app knows something is unsaved | **By comparing what it would write with what the file says, not by a flag.** Q7's `dirty` was set by six things, and by hand in seventeen places by now, each new setting relying on its arm to remember: one that forgot would be lost on ⌘Q, and no test would say so. None had, yet. `unsaved` asks it once, where the autosave timer is decided, so Q7's two promises stand: a write every 2 s at most, and nothing ticking at rest. A value put back within the 2 s is now not written at all. The price is a copy of the settings per update, 20 µs for a night's queues and a hundred tracks corrected and cued, and 0.6 ms for two thousand, measured; past that the answer is the one §14d already gives, a file of their own. `boot` is in two for it, the device and the cache in one half and the restored app in the other, so a test can build the app: it holds that every field of the file comes back and is gathered again, and refuses a field left at its default in its own fixture, which is how a forgotten one would hide. The same door let the handover's skip of a file that will not load (Q82) have its test | §11, §14d, Q7, Q82 |
+| Q109 | Which colors the app is painted in | **FigJam's palette, on a dark ground; the user asked for it (2026-12-24).** Six swatches and the two players' are set in `ui/mod.rs`, and nothing else in the app names a color but the black that dims the window behind the tempo editor: background `#1e1e1e`, text white, violet `#874fff` for what is common, green `#66d575` for ready and for where a drop lands, amber `#ffc943` for cue points and loops, red `#f24822` for the playhead, blue `#3dadff` and pink `#f849c1` for the players. iced works out the shades between, and from this background its grays land within three levels of the palette's own `#242424` and `#424242`. The three accents were picked by measuring (Q10): with blue, pink and violet, no two of the three, the meanings' colors and the gray of what is still to play come closer than 17 in OKLab (×100), where any other three fall to 11 or less, teal beside green or orange beside amber. Three things did not follow by themselves. The violet's label is set to white, 4.6 against the dark one iced picks at 3.9. The rings, the drag caret and the music's edges take `base` and not `strong`, which was only there because the old green was too dark to see. And the play, pause, stop and video glyphs are now `►` `❚❚` `■`, because Windows drew `▶` `⏸` `⏹` as blue emoji tiles that no theme reaches | §14a, §6 |
 
 Nothing is open. Q5 and Q6 were the two the plan deliberately left for a compiler to
 answer; both were settled by a throwaway spike, which is now deleted — what it proved

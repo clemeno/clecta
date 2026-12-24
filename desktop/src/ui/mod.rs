@@ -23,6 +23,7 @@ use std::sync::LazyLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use iced::theme::Palette;
+use iced::theme::palette::Extended;
 use iced::widget::themer;
 use iced::{Color, Element, Theme, color};
 
@@ -30,23 +31,38 @@ use crate::app::Message;
 use crate::deck::DeckId;
 use crate::waveform::Key;
 
-/// The app's theme, for everything that is not one player's.
-pub const THEME: Theme = Theme::Dark;
+/// The app's colors, each a swatch of FigJam's palette (Q109); iced works out their shades. The accent
+/// is violet, for everything that is not one player's.
+const PALETTE: Palette = Palette {
+	background: color!(0x1e1e1e),
+	text: Color::WHITE,
+	primary: color!(0x874fff),
+	success: color!(0x66d575),
+	warning: color!(0xffc943),
+	danger: color!(0xf24822),
+};
 
-/// Each player's own color (Q104), a cyan and a magenta. Chosen by measuring them against each other
-/// and every color they are drawn beside: the common blue, the playhead's red, a cue point's amber,
-/// the music's green and the gray of what is still to play.
-const PLAYER_COLORS: [Color; 2] = [color!(0x1fc7d4), color!(0xe07be0)];
+/// Each player's own color (Q104), the same palette's blue and pink. Chosen by measuring them against
+/// each other and every color they are drawn beside: the common violet, the playhead's red, a cue
+/// point's amber, the music's green and the gray of what is still to play.
+const PLAYER_COLORS: [Color; 2] = [color!(0x3dadff), color!(0xf849c1)];
+
+/// The app's theme, for everything that is not one player's.
+pub static THEME: LazyLock<Theme> = LazyLock::new(|| {
+	Theme::custom_with_fn("clecta", PALETTE, |colors| {
+		let mut shades = Extended::generate(colors);
+		// iced puts a dark label on the violet, at a contrast of 3.9; white has 4.6.
+		shades.primary.base.text = colors.text;
+		shades
+	})
+});
 
 /// The app's theme with a player's color as its accent: a button, a slider or a waveform in it is
 /// that player's without knowing so.
 pub fn player_theme(id: DeckId) -> &'static Theme {
 	static THEMES: LazyLock<[Theme; 2]> = LazyLock::new(|| {
 		PLAYER_COLORS.map(|primary| {
-			let palette = Palette {
-				primary,
-				..THEME.palette()
-			};
+			let palette = Palette { primary, ..PALETTE };
 			Theme::custom("Player", palette)
 		})
 	});
@@ -363,7 +379,7 @@ pub fn panel_style(theme: &iced::Theme, focused: bool) -> iced::widget::containe
 	container::Style {
 		border: base
 			.border
-			.color(theme.extended_palette().primary.strong.color)
+			.color(theme.extended_palette().primary.base.color)
 			.width(2.0),
 		..base
 	}
@@ -666,20 +682,28 @@ mod tests {
 		let common = THEME.extended_palette();
 		for id in DeckId::ALL {
 			let palette = player_theme(id).extended_palette();
-			let accent = palette.primary.base;
 
 			// The accent, and nothing else, is the player's own.
-			assert_ne!(accent.color, common.primary.base.color, "{id:?}");
+			assert_ne!(palette.primary.base, common.primary.base, "{id:?}");
 			assert_eq!(palette.danger, common.danger, "{id:?}");
 			assert_eq!(palette.background, common.background, "{id:?}");
+		}
+
+		for theme in [
+			&*THEME,
+			player_theme(DeckId::One),
+			player_theme(DeckId::Two),
+		] {
+			let palette = theme.extended_palette();
+			let accent = palette.primary.base;
 
 			// WCAG's floors: 3 for a shape on its background, 4.5 for text on a button.
 			let bed = accent
 				.color
 				.relative_contrast(palette.background.weakest.color);
 			let label = accent.text.relative_contrast(accent.color);
-			assert!(bed >= 3.0, "{id:?}: {bed} on the waveform's bed");
-			assert!(label >= 4.5, "{id:?}: {label} for a button's label");
+			assert!(bed >= 3.0, "{accent:?}: {bed} on the waveform's bed");
+			assert!(label >= 4.5, "{accent:?}: {label} for a button's label");
 		}
 	}
 

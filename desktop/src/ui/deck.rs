@@ -145,9 +145,9 @@ pub fn view(
 			.spacing(6)
 			.align_y(Center),
 			row![
-				transport_button("▶", deck::Event::Play, loaded && !deck.is_playing()),
-				transport_button("⏸", deck::Event::Pause, deck.is_playing()),
-				transport_button("⏹", deck::Event::Stop, loaded),
+				transport_button("►", deck::Event::Play, loaded && !deck.is_playing()),
+				transport_button("❚❚", deck::Event::Pause, deck.is_playing()),
+				transport_button("■", deck::Event::Stop, loaded),
 				button(text("Load…").size(13))
 					.padding([6, 6])
 					.on_press(Message::LoadPressed(id)),
@@ -185,7 +185,7 @@ fn panel_style(theme: &Theme, ring: bool) -> container::Style {
 	container::Style {
 		border: base
 			.border
-			.color(theme.extended_palette().success.strong.color)
+			.color(theme.extended_palette().success.base.color)
 			.width(RING_WIDTH),
 		..base
 	}

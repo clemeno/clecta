@@ -777,7 +777,7 @@ impl Clecta {
 	}
 
 	fn theme(&self) -> Theme {
-		ui::THEME
+		ui::THEME.clone()
 	}
 
 	fn subscription(&self) -> Subscription<Message> {

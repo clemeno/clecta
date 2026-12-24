@@ -340,7 +340,7 @@ fn caret(lit: bool) -> Element<'static, Message> {
 		.style(move |theme: &Theme| {
 			container::Style::default().background(if lit {
 				// The same green the drop ring uses, because it answers the same question.
-				theme.extended_palette().success.strong.color
+				theme.extended_palette().success.base.color
 			} else {
 				iced::Color::TRANSPARENT
 			})

@@ -29,7 +29,7 @@ impl Kind {
 	pub fn glyph(self) -> &'static str {
 		match self {
 			Kind::Audio => "♪",
-			Kind::Video => "▶",
+			Kind::Video => "►",
 			Kind::Other => " ",
 		}
 	}

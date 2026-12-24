@@ -179,19 +179,19 @@ pub fn view<'a, Message: 'a>(
 
 /// Implemented for the concrete `Theme` rather than a generic one, because the colours are
 /// read from its palette. Naming roles instead of colours is what keeps the strip legible
-/// if the theme ever stops being `Dark` — but a *role* is not automatically a contrast, and
+/// when the theme changes (Q109) — but a *role* is not automatically a contrast, and
 /// the first attempt at this widget proved it by drawing nothing anyone could see: the bed
 /// was `background.weak`, which is exactly what `container::rounded_box` paints the panel
 /// behind it, and the bars were `background.strong`, thirteen levels of grey above that in
 /// a bar one pixel wide. The four roles below were picked by printing the palette and
 /// comparing, which is the only way to know:
 ///
-/// | part | role | dark theme |
+/// | part | role | value |
 /// |---|---|---|
-/// | the bed | `background.weakest` | `#323439`, darker than the panel's `#43464e` |
-/// | not yet played | `secondary.base` | `#878a90` |
-/// | already played | `primary.base` | `#5865f2` |
-/// | the playhead | `danger.base` | `#c3423f` |
+/// | the bed | `background.weakest` | `#252525`, darker than the panel's `#373737` |
+/// | not yet played | `secondary.base` | `#8d8d8d` |
+/// | already played | `primary.base` | the player's own color (Q104) |
+/// | the playhead | `danger.base` | `#f24822` |
 impl<Message, Renderer> Widget<Message, Theme, Renderer> for Waveform<'_, Message>
 where
 	Renderer: renderer::Renderer,
@@ -427,7 +427,7 @@ where
 						},
 						..Default::default()
 					},
-					palette.success.strong.color,
+					palette.success.base.color,
 				);
 			}
 		}
