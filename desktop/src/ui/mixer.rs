@@ -5,7 +5,7 @@
 //! calculation — so what the strip displays is exactly what the players were set to.
 
 use iced::widget::{button, column, container, pick_list, row, slider, space, text};
-use iced::{Center, Element, Fill};
+use iced::{Center, Element, Fill, Right};
 
 use crate::app::Message;
 use crate::deck::{Deck, DeckId};
@@ -59,25 +59,30 @@ pub fn view(
 
 /// One volume fader, with the gain it currently produces.
 fn fader(id: DeckId, value: f32, gain: f32) -> Element<'static, Message> {
-	column![
-		row![
-			text(id.label()).size(12).width(Fill),
+	row![
+		text(id.number()).size(28),
+		column![
 			// Two decimals: enough to see the cubic taper bite in the bottom half, which
 			// is the thing worth noticing (PLAN §8).
-			text(format!("{gain:.2}")).size(12),
-		],
-		row![
-			preset("0", Message::FaderChanged(id, 0.0)),
-			slider(0.0..=1.0, value, move |value| Message::FaderChanged(
-				id, value
-			))
-			.step(STEP),
-			preset("max", Message::FaderChanged(id, 1.0)),
+			text(format!("{gain:.2}"))
+				.size(12)
+				.width(Fill)
+				.align_x(Right),
+			row![
+				preset("0", Message::FaderChanged(id, 0.0)),
+				slider(0.0..=1.0, value, move |value| Message::FaderChanged(
+					id, value
+				))
+				.step(STEP),
+				preset("max", Message::FaderChanged(id, 1.0)),
+			]
+			.spacing(6)
+			.align_y(Center),
 		]
-		.spacing(6)
-		.align_y(Center),
+		.spacing(4),
 	]
-	.spacing(4)
+	.spacing(8)
+	.align_y(Center)
 	.into()
 }
 

@@ -68,11 +68,16 @@ pub fn view(
 	container(
 		column![
 			row![
-				text(id.label()).size(13),
-				text(state_label(deck.transport)).size(13),
+				// As tall as the two lines beside it.
+				text(id.number()).size(34),
+				column![
+					text(state_label(deck.transport)).size(13),
+					text(ui::elide_middle(deck.title(), TITLE_CHARS)).size(16),
+				]
+				.spacing(8),
 			]
-			.spacing(8),
-			text(ui::elide_middle(deck.title(), TITLE_CHARS)).size(16),
+			.spacing(10)
+			.align_y(Center),
 			row![
 				text(ui::format_transport(deck.position, length))
 					.size(13)

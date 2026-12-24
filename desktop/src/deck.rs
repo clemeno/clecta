@@ -51,12 +51,17 @@ impl DeckId {
 		}
 	}
 
-	/// What the user calls this player.
+	/// What the user calls this player, in a sentence or on a button. Its panel, its lane and its
+	/// fader show `number` alone, large.
 	pub fn label(self) -> &'static str {
 		match self {
 			DeckId::One => "Player 1",
 			DeckId::Two => "Player 2",
 		}
+	}
+
+	pub fn number(self) -> usize {
+		self.index() + 1
 	}
 }
 

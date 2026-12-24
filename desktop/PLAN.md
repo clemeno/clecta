@@ -287,7 +287,7 @@ kind where a subtly wrong answer survives a hundred glances at the screen.
 
 **Naming collision, resolved up front:** rodio's playback handle is called `Player`. The
 UI calls the two halves **"Player 1" / "Player 2"** because that is the user's word for
-them, but the *type* is `deck::Deck` — so `deck.player: rodio::Player` reads
+them, or a large **1** and **2** where they label a panel, a lane or a fader, but the *type* is `deck::Deck` — so `deck.player: rodio::Player` reads
 unambiguously and no `use` has to be renamed.
 
 `ponytail:` `PLAN.md` lives in `desktop/` because it plans the desktop app. If a second

@@ -2664,7 +2664,7 @@ impl Clecta {
 	}
 
 	/// The band above the players (PLAN §14f): both players' rhythm close up, on one playhead,
-	/// with a label naming each lane.
+	/// with its player's number beside each lane.
 	///
 	/// The grid's tempo is the corrected one where there is one — the same rule as the panel's
 	/// readout and every row (PLAN §14d) — so halving a tempo by hand halves the beats drawn.
@@ -2688,7 +2688,7 @@ impl Clecta {
 			}
 		};
 		let label = |id: DeckId| {
-			container(text(id.label()).size(11))
+			container(text(id.number()).size(26))
 				.height(ui::rhythm::LANE)
 				.center_y(ui::rhythm::LANE)
 		};

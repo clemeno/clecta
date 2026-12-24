@@ -9,8 +9,8 @@ defined in both places is a bug in the plan.
 
 **Deck**:
 One of the two players — its transport, its loaded track, its playhead and its length.
-_Avoid_: player. The UI says "Player 1" / "Player 2" because that is the user's word, but
-the type is `Deck`: rodio's playback handle is already called `Player`.
+_Avoid_: player. The UI says "Player 1" / "Player 2" because that is the user's word, or a
+large 1 and 2 where they are a label, but the type is `Deck`: rodio's playback handle is already called `Player`.
 
 **Transport**:
 A deck's playback state — Empty, Stopped, Playing or Paused.
