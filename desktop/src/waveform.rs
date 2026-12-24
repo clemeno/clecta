@@ -301,6 +301,9 @@ const TEMPO_BIN: u32 = 512;
 const MIN_BPM: f32 = 65.0;
 const MAX_BPM: f32 = 200.0;
 
+/// How much of the best period's agreement half that period needs to be taken instead (PLAN Q110).
+const NEARLY: f32 = 0.9;
+
 /// Added before taking a logarithm, so a bin of digital silence is a small number rather than
 /// negative infinity — which would make every difference either side of it meaningless.
 const QUIET: f32 = 1e-6;
@@ -389,9 +392,10 @@ impl Tempo {
 			);
 		}
 
-		// An onset is the rise *into* the bin after its index, so a beat found at index `n` is a
+		// A rise is the one *into* the bin after its index, so a beat found at index `n` is a
 		// beat in bin `n + 1` — and somewhere in it, so its middle is the best guess.
-		let downbeat = downbeat(&onsets, period).map(|at| (f64::from(at) + 1.5) * per_bin);
+		let downbeat =
+			downbeat(&rises(&self.bins), period).map(|at| (f64::from(at) + 1.5) * per_bin);
 		(
 			Some(bpm as f32),
 			Rhythm {
@@ -416,21 +420,48 @@ fn period(onsets: &[f32], per_bin: f64) -> Option<f32> {
 		return None;
 	}
 
-	// The coarse pass: whole bins, and the first of any equal pair wins, which means the
-	// faster of two tempi that fit the same beats equally well.
-	let mut best = (f32::NEG_INFINITY, shortest);
-	for lag in shortest..=longest {
-		let score = agreement(onsets, lag);
-		if score > best.0 {
-			best = (score, lag);
-		}
-	}
-	if best.0 <= 0.0 {
+	// How well the track agrees with itself at every lag of up to four of the longest beats, with
+	// each onset spread half into the bins beside it: a beat of 112.5 bins, which is 100 BPM at
+	// 48 kHz, falls between two of them every other time.
+	let beside = |index: Option<usize>| {
+		index
+			.and_then(|index| onsets.get(index))
+			.copied()
+			.unwrap_or(0.0)
+	};
+	let spread: Vec<f32> = onsets
+		.iter()
+		.enumerate()
+		.map(|(index, onset)| {
+			onset + (beside(index.checked_sub(1)) + beside(Some(index + 1))) / 2.0
+		})
+		.collect();
+	let agreements: Vec<f32> = (0..=4 * longest)
+		.map(|lag| agreement(&spread, lag))
+		.collect();
+
+	// The coarse pass, by halves of a bin: the period whose first four multiples agree best. A bar
+	// agrees with itself where one beat may not, and a dotted rhythm's multiples mostly fall
+	// between beats (PLAN Q99, Q110).
+	let bar = |period: f32| -> f32 {
+		(1..=4_u8)
+			.map(|beats| period * f32::from(beats))
+			.map(|lag| agreements[lag.floor() as usize].max(agreements[lag.ceil() as usize]))
+			.sum()
+	};
+	let (score, mut coarse) = (2 * shortest..=2 * longest)
+		.map(|halves| halves as f32 / 2.0)
+		.map(|period| (bar(period), period))
+		.max_by(|a, b| a.0.total_cmp(&b.0))?;
+	if score <= 0.0 {
 		return None;
 	}
 
-	let refined = refine(onsets, best.1 as f32);
-	Some(undotted(onsets, refined, shortest as f32..=longest as f32))
+	// A period and its double fit the same beats, so when it is close the faster one wins.
+	if coarse / 2.0 >= shortest as f32 && bar(coarse / 2.0) >= NEARLY * score {
+		coarse /= 2.0;
+	}
+	Some(refine(onsets, coarse))
 }
 
 /// The tempo bins resampled to one loudness every `RHYTHM_STEP`, scaled to the loudest
@@ -462,24 +493,26 @@ fn envelope(bins: &[f32], per_bin: f64) -> Vec<u8> {
 		.collect()
 }
 
-/// Where a bar starts, as an index into the onsets: the first beat of the four-beat class whose
-/// onsets are the strongest (PLAN §14f).
+/// Where a bar starts, as an index into the rises: the first beat of the four-beat class whose
+/// rises are the strongest (PLAN §14f).
 ///
-/// Two steps, both on numbers the tempo already had. Where the beats fall is found by folding the
-/// whole track onto one beat and taking the place where it rises hardest. Not the angle of the
-/// period's Fourier bin, which is an *average* of everything in the beat: a hat or a bass note
+/// In plain loudness, not the ratios the tempo is found in: as a ratio, a voice out of a silence
+/// rises as hard as the kick, and the marks went to the voice (PLAN Q110).
+///
+/// Two steps. Where the beats fall is found by folding the whole track onto one beat and taking the
+/// place where it rises hardest. Not the angle of the period's Fourier bin, which is an *average* of everything in the beat: a hat or a bass note
 /// between two kicks pulls it off both, by a third of a beat on a real track (PLAN Q99). Which of
 /// four beats starts a bar is then a vote: in most
 /// music the bar's first beat is where the kick or the accent is, so the class of beats that
 /// rises hardest is taken to be it. `ponytail:` a guess on music with no accent on its one —
 /// the grid's beats are still right, and only the longer bar lines can sit a beat or three off.
 /// A downbeat detector proper is the upgrade, if the bars are ever trusted for more than looks.
-fn downbeat(onsets: &[f32], period: f32) -> Option<f32> {
+fn downbeat(rises: &[f32], period: f32) -> Option<f32> {
 	let slots = period.round() as usize;
 	let mut folded = vec![0.0_f32; slots];
-	for (index, onset) in onsets.iter().enumerate() {
+	for (index, rise) in rises.iter().enumerate() {
 		let through = (index as f64 / f64::from(period)).fract();
-		folded[(through * slots as f64) as usize % slots] += onset;
+		folded[(through * slots as f64) as usize % slots] += rise;
 	}
 	// A slot with half of each neighbour, since a beat that falls between two bins is in both.
 	let rise = |slot: usize| {
@@ -496,7 +529,7 @@ fn downbeat(onsets: &[f32], period: f32) -> Option<f32> {
 		let middle = at.round() as isize;
 		(middle - 1..=middle + 1)
 			.filter_map(|index| usize::try_from(index).ok())
-			.filter_map(|index| onsets.get(index))
+			.filter_map(|index| rises.get(index))
 			.copied()
 			.fold(f32::NEG_INFINITY, f32::max)
 	};
@@ -504,7 +537,7 @@ fn downbeat(onsets: &[f32], period: f32) -> Option<f32> {
 	let mut beat = 0;
 	loop {
 		let at = first + beat as f32 * period;
-		if at as usize >= onsets.len() {
+		if at as usize >= rises.len() {
 			break;
 		}
 		votes[beat % 4] += near(at).max(0.0);
@@ -768,8 +801,15 @@ fn onsets(bins: &[f32]) -> Vec<f32> {
 	rises
 }
 
+/// How much louder each bin is than the one before it, as it is, and nothing when it is quieter.
+fn rises(bins: &[f32]) -> Vec<f32> {
+	bins.windows(2)
+		.map(|pair| (pair[1] - pair[0]).max(0.0))
+		.collect()
+}
+
 /// How well the onset track agrees with itself `lag` bins later — the number the coarse pass
-/// maximises, and the sense in which a file "has" a tempo at all.
+/// adds up over a bar, and the sense in which a file "has" a tempo at all.
 ///
 /// Deliberately **not** divided by the number of terms in the sum. The shorter the lag the more
 /// terms there are, so a lag and its double are not weighed equally — the double is worth
@@ -803,8 +843,8 @@ const HARMONICS: u8 = 4;
 /// three BPM wide. A rotating phasor has no such steps: it is smooth in the period, so the peak
 /// can sit anywhere between two bins, and every beat in the track pulls on where it sits.
 ///
-/// The harmonics are for the track whose period came out as *two* beats, which is common: at 130
-/// BPM a beat is 79.5 bins, no whole lag fits it, and 159 does. Nothing turns once every two
+/// The harmonics are for the track whose period came out as *two* beats, as one whose every other
+/// beat is the stronger can. Nothing turns once every two
 /// beats, so the period's own bin holds only noise and its peak is wherever the noise is — up to
 /// half a BPM out, and marks that drift off the music. Its half is the beat itself.
 fn strength(onsets: &[f32], period: f32) -> f64 {
@@ -842,7 +882,7 @@ fn fourier(onsets: &[f32], period: f32) -> f64 {
 	real.hypot(imaginary)
 }
 
-/// The period to a two-thousandth of a bin, starting from the whole bin the coarse pass found.
+/// The period to a two-thousandth of a bin, starting from the half bin the coarse pass found.
 ///
 /// Two narrowing passes rather than one fine sweep, which at the last step would be four thousand
 /// candidates, each of them a run over the whole onset track. The first pass steps by a 128th of
@@ -869,32 +909,6 @@ fn refine(onsets: &[f32], coarse: f32) -> f32 {
 	}
 
 	period
-}
-
-/// The period moved onto the beat, when what was found is three quarters of one or one and a half.
-///
-/// A dotted rhythm agrees with itself at the dotted lag better than at the beat, and a grid at
-/// that period is on the music only every third mark. The first four multiples settle it: four
-/// beats are a bar, which agrees with itself, where a dotted lag's multiples mostly fall between
-/// beats. Halves and doubles are deliberately not tried — those are the person's (PLAN §14d).
-fn undotted(onsets: &[f32], found: f32, allowed: std::ops::RangeInclusive<f32>) -> f32 {
-	let score = |period: f32| -> f32 {
-		(1..=4_u8)
-			.map(|multiple| {
-				let lag = period * f32::from(multiple);
-				agreement(onsets, lag.floor() as usize).max(agreement(onsets, lag.ceil() as usize))
-			})
-			.sum()
-	};
-
-	let mut best = (score(found), found);
-	for ratio in [2.0 / 3.0, 3.0 / 4.0, 4.0 / 3.0, 3.0 / 2.0] {
-		let candidate = found * ratio;
-		if allowed.contains(&candidate) && score(candidate) > best.0 {
-			best = (score(candidate), candidate);
-		}
-	}
-	best.1
 }
 
 /// The amplitude to draw at one of `columns` pixel columns.
@@ -1334,22 +1348,42 @@ mod tests {
 	}
 
 	#[test]
-	fn a_tempo_read_as_every_other_beat_is_still_exact() {
-		// Arrange: 130 BPM in the bins of a 44.1 kHz stereo file, where a beat is 79.5 of them and
-		// no whole lag fits it — so the search answers with two beats, which is 65 (Q99).
-		let samples = clicks(130.0, 20.0, 88_200);
+	fn a_beat_that_falls_between_two_bins_is_found() {
+		// Arrange / Act / Assert: at 130 BPM in the bins of a 44.1 kHz stereo file a beat is 79.5
+		// of them, and at 100 BPM in a 48 kHz one it is 112.5: no whole lag fits either (Q110).
+		for (asked, rate) in [(130.0, 88_200), (100.0, 96_000)] {
+			let found = tempo(&clicks(asked, 20.0, rate), rate, 1).expect("clicks have a tempo");
+			assert!((found - asked).abs() < 0.02, "{asked} read back as {found}");
+		}
+	}
+
+	#[test]
+	fn a_sound_out_of_silence_does_not_outweigh_the_kick() {
+		// Arrange: 120 BPM, each kick out of a bass that is already loud, then a silence and a soft
+		// sound out of it: a far bigger rise as a ratio, and a far smaller one to an ear (Q110).
+		const RATE: u32 = 44_100;
+		let samples: Vec<f32> = (0..20 * RATE)
+			.map(|sample| match (sample as f32 / RATE as f32 * 2.0).fract() {
+				through if through < 0.3 => 0.9,
+				through if through < 0.6 => 0.0,
+				through if through < 0.7 => 0.1,
+				_ => 0.3,
+			})
+			.collect();
 
 		// Act
-		let found = tempo(&samples, 88_200, 1).expect("a click track has a tempo");
+		let (_, found) = rhythm(&samples, RATE, 1);
 
-		// Assert: exactly half, so that doubling it by hand gives 130 and not 129.8.
-		assert!((found - 65.0).abs() < 0.01, "read back as {found}");
+		// Assert
+		let downbeat = found.downbeat.expect("kicks have a downbeat");
+		let error = off_grid(downbeat, 0.0, 0.5);
+		assert!(error < 0.012, "{downbeat:?} is {error:.4} s off the kicks");
 	}
 
 	#[test]
 	fn a_dotted_rhythm_is_counted_in_beats() {
 		// Arrange: hits three quarters of a beat apart among the beats. At 121.124 BPM that spacing is
-		// exactly 32 bins where the beat is 42.67, so the search finds the spacing — 161 BPM (Q99).
+		// exactly 32 bins where the beat is 42.67, so one beat's agreement alone says 161 BPM (Q99).
 		const RATE: u32 = 44_100;
 		let dotted = [(0.0, 0.8), (0.75, 0.8), (1.0, 0.8), (1.5, 0.8)];
 

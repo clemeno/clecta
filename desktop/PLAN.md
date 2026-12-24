@@ -3156,11 +3156,15 @@ device and no window (§12).
    thirty seconds of a track decide its tempo. The mean is taken back off, leaving a train of
    spikes around zero, so the search below is about *where* the spikes are and not about the
    constant they sit on.
-3. **The coarse pass: how well the track agrees with itself.** For every whole-bin lag in the
-   allowed range, multiply the onset track by a copy of itself shifted that far and add it up.
-   The lag that scores highest is the beat. The sum is deliberately **not** divided by the number
-   of terms in it, which is what settles the tie between a lag and its double in favour of the
-   faster reading rather than leaving it to the last bit of a float.
+3. **The coarse pass: how well the track agrees with itself, over a bar.** For every lag,
+   multiply the onset track by a copy of itself shifted that far and add it up. A period, tried by
+   halves of a bin, scores the sum of its first four multiples, and the best is the beat (Q110). One
+   beat's agreement was the score at first, and it is not enough: a track full of dotted notes agrees
+   with itself best at three quarters of a beat, or one and a half, where a dotted lag's multiples
+   mostly fall between beats. Each onset is spread half into the bins beside it, because a beat is
+   not a whole number of bins: 100 BPM at 48 kHz is 112.5 of them. A period and its double fit the
+   same beats, so half the best period is taken when it scores 90% as well: the faster reading wins
+   a tie.
 4. **The fine pass: a few bins of a Fourier transform.** This is where the second decimal comes
    from, and it is the part that took a rewrite. Refining the correlation at a *fractional* lag
    means reading between two bins, and a straight line between two samples has its maximum at one
@@ -3169,13 +3173,9 @@ device and no window (§12).
    the peak can sit anywhere between two bins and every beat in the track pulls on where it sits.
    Two narrowing sweeps reach a two-thousandth of a bin, and a click track built at 100, 128 and
    174 BPM reads back to within a fiftieth of a BPM. The period's first **four harmonics** are
-   added up, not the period's own bin alone (Q99): at 130 BPM a beat is 79.5 bins, no whole lag
-   fits it, and the coarse pass answers with two beats. Nothing turns once every two beats, so
+   added up, not the period's own bin alone (Q99): the coarse pass can answer with two beats, when
+   every other one is the stronger. Nothing turns once every two beats, so
    that bin holds only noise, and the peak was wherever the noise was.
-5. **Off a dotted rhythm.** A track full of dotted notes can agree with itself best at three
-   quarters of a beat, or one and a half. The period and those ratios of it are each scored on
-   their first four multiples, and the best wins: four beats are a bar, where a dotted lag's
-   multiples mostly fall between beats. Halves and doubles are not tried, for the reason below.
 
 ### The range is not folded, and that is a decision about who fixes an octave
 
@@ -3394,13 +3394,14 @@ spacing. That is the whole point, so the rate is part of what a lane is given.
   not stand out of them. The widget squares it before drawing, which turns a loud passage's
   0.8-between-kicks against 1.0 into 0.64 against 1.0. It was checked on a screenshot of a
   real chorus, where the straight level read as a ragged block.
-- **Where the beats fall.** The onset track is folded onto one beat, every beat of the track on
-  top of the others, and the beat is where that rises hardest: accurate to a bin, 6–12 ms, under
+- **Where the beats fall.** The track's rises in loudness are folded onto one beat, every beat of
+  the track on top of the others, and the beat is where they are hardest. Plain rises, not the
+  ratios the tempo is found in, where a voice out of a silence weighs as much as a kick (Q110): accurate to a bin, 6–12 ms, under
   a sixteenth of a beat. It was the angle of the tempo's Fourier bin, which is an average of the
   whole beat, and an off-beat hat or bass pulled it off the kick (Q99). `ponytail:` where the hat
-  rises harder than the kick, the marks sit half a beat out. The upgrade is an onset track that
-  tells a kick from a hat, or a nudge for the grid by hand.
-- **Which beat starts a bar.** A vote: the onsets at each beat are summed by place in the bar,
+  is louder than the kick, the marks sit half a beat out. The upgrade is rises that
+  tell a kick from a hat, or a nudge for the grid by hand.
+- **Which beat starts a bar.** A vote: the rises at each beat are summed by place in the bar,
   and the strongest of the four places is taken to be the bar's first beat. In most music
   that is where the kick or the accent is. `ponytail:` a guess on music with no accent on its
   first beat. The beats stay right, and only the bar lines can sit one to three beats off. A
@@ -3617,6 +3618,7 @@ decided.
 | Q107 | How decoded audio is handed to the audio thread | **Through one type, `Lent`, for the hand (Q98) and the loop (Q101) alike.** Both want the same thing: a piece of the file decoded on a thread of its own, there for the audio thread to take without ever waiting, and dropped if it is not wanted any more when it lands. Each had its own number, slot and rule for "not wanted", and the loop's was wrong by a hair: it emptied the slot, let go of the lock, and only then counted, so the last loop's audio landing in between passed for the new one's. A test that lands grooves as fast as a thread can failed on that order and holds on this one, which does both under the lock. What differs is said by who gives up and when: a new source for the hand, any change of loop for the loop. `Engine::lend` is the one place a thread is started for it. `stretch.rs` moved inside `audio` with it, because its interface was open to the whole app: the rhythm band could have set the rate or dropped a loop, and used three methods of fourteen. Now only `audio` can call the rest, and the compiler says so | §7c, §7d, Q98, Q101 |
 | Q108 | How the app knows something is unsaved | **By comparing what it would write with what the file says, not by a flag.** Q7's `dirty` was set by six things, and by hand in seventeen places by now, each new setting relying on its arm to remember: one that forgot would be lost on ⌘Q, and no test would say so. None had, yet. `unsaved` asks it once, where the autosave timer is decided, so Q7's two promises stand: a write every 2 s at most, and nothing ticking at rest. A value put back within the 2 s is now not written at all. The price is a copy of the settings per update, 20 µs for a night's queues and a hundred tracks corrected and cued, and 0.6 ms for two thousand, measured; past that the answer is the one §14d already gives, a file of their own. `boot` is in two for it, the device and the cache in one half and the restored app in the other, so a test can build the app: it holds that every field of the file comes back and is gathered again, and refuses a field left at its default in its own fixture, which is how a forgotten one would hide. The same door let the handover's skip of a file that will not load (Q82) have its test | §11, §14d, Q7, Q82 |
 | Q109 | Which colors the app is painted in | **FigJam's palette, on a dark ground; the user asked for it (2026-12-24).** Six swatches and the two players' are set in `ui/mod.rs`, and nothing else in the app names a color but the black that dims the window behind the tempo editor: background `#1e1e1e`, text white, violet `#874fff` for what is common, green `#66d575` for ready and for where a drop lands, amber `#ffc943` for cue points and loops, red `#f24822` for the playhead, blue `#3dadff` and pink `#f849c1` for the players. iced works out the shades between, and from this background its grays land within three levels of the palette's own `#242424` and `#424242`. The three accents were picked by measuring (Q10): with blue, pink and violet, no two of the three, the meanings' colors and the gray of what is still to play come closer than 17 in OKLab (×100), where any other three fall to 11 or less, teal beside green or orange beside amber. Three things did not follow by themselves. The violet's label is set to white, 4.6 against the dark one iced picks at 3.9. The rings, the drag caret and the music's edges take `base` and not `strong`, which was only there because the old green was too dark to see. And the play, pause, stop and video glyphs are `▶` `❚❚` `■` `▶` from Segoe UI Symbol, by name, because Windows drew `▶` `⏸` `⏹` as blue emoji tiles that no theme reaches; `►`, tried first, is half as tall as it is wide | §14a, §6 |
+| Q110 | Why a 100 BPM track read 152.86 with its marks nowhere | **Two faults in the scan; the user reported it (2026-12-24), on a music video that opens with 48 s of film.** *The tempo* was the one whole-bin lag that agreed best. A beat of 112.5 bins, which is 100 BPM at 48 kHz, fits no whole lag, and the noise of the opening won. It is now the period, by halves of a bin, whose first four multiples agree best together, each onset spread half into the bins beside it. Four beats are a bar, so this also does what Q99's move off a dotted rhythm did, and that step is gone. When half the period agrees nearly as well, 90%, the faster one wins, which is the tie §14d already settled that way. *Where a beat falls* was read on the onsets, which are ratios, and as a ratio a voice out of a silence rises as hard as a kick: the marks sat a third of a beat early. It is now read on the plain rise in loudness. Judged on 443 real tracks, each choice better on both halves of them taken apart: tempi on a whole or half BPM 345 before and 396 after, between 85 and 175 BPM 324 and 368, stretches with the marks on the attacks under 150 Hz 1043 and 1265 of 2658. On the track reported, the strongest attack is within 2 ms of the marks. Still wrong on some: a tempo can come out as its half or its double, which stays the person's to say (Q40), and a few land on 3/4 or 4/3 of the beat. `FORMAT` is bumped, so every prepared file is decoded once more; a hand correction keeps its octave (Q99) | §14d, §14f, §11 |
 
 Nothing is open. Q5 and Q6 were the two the plan deliberately left for a compiler to
 answer; both were settled by a throwaway spike, which is now deleted — what it proved
