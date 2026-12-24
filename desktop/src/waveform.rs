@@ -304,6 +304,12 @@ const MAX_BPM: f32 = 200.0;
 /// How much of the best period's agreement half that period needs to be taken instead (PLAN Q110).
 const NEARLY: f32 = 0.9;
 
+/// How far before a beat's loudest rise its attack can start, in seconds (PLAN Q111).
+const ATTACK: f64 = 0.035;
+
+/// How much of an attack's strongest onset an earlier one needs to be its start (PLAN Q111).
+const CLEAR: f32 = 2.0 / 3.0;
+
 /// Added before taking a logarithm, so a bin of digital silence is a small number rather than
 /// negative infinity — which would make every difference either side of it meaningless.
 const QUIET: f32 = 1e-6;
@@ -394,8 +400,9 @@ impl Tempo {
 
 		// A rise is the one *into* the bin after its index, so a beat found at index `n` is a
 		// beat in bin `n + 1` — and somewhere in it, so its middle is the best guess.
-		let downbeat =
-			downbeat(&rises(&self.bins), period).map(|at| (f64::from(at) + 1.5) * per_bin);
+		let attack = (ATTACK / per_bin) as usize;
+		let downbeat = downbeat(&rises(&self.bins), &onsets, period, attack)
+			.map(|at| (f64::from(at) + 1.5) * per_bin);
 		(
 			Some(bpm as f32),
 			Rhythm {
@@ -499,7 +506,7 @@ fn envelope(bins: &[f32], per_bin: f64) -> Vec<u8> {
 /// In plain loudness, not the ratios the tempo is found in: as a ratio, a voice out of a silence
 /// rises as hard as the kick, and the marks went to the voice (PLAN Q110).
 ///
-/// Two steps. Where the beats fall is found by folding the whole track onto one beat and taking the
+/// Three steps. Where the beats fall is found by folding the whole track onto one beat and taking the
 /// place where it rises hardest. Not the angle of the period's Fourier bin, which is an *average* of everything in the beat: a hat or a bass note
 /// between two kicks pulls it off both, by a third of a beat on a real track (PLAN Q99). Which of
 /// four beats starts a bar is then a vote: in most
@@ -507,18 +514,44 @@ fn envelope(bins: &[f32], per_bin: f64) -> Vec<u8> {
 /// rises hardest is taken to be it. `ponytail:` a guess on music with no accent on its one —
 /// the grid's beats are still right, and only the longer bar lines can sit a beat or three off.
 /// A downbeat detector proper is the upgrade, if the bars are ever trusted for more than looks.
-fn downbeat(rises: &[f32], period: f32) -> Option<f32> {
+///
+/// Last, the marks go back to where the attack starts. A kick can open on a click and be loudest
+/// 28 ms later, which is late enough to hear when two tracks are lined up by it (PLAN Q111). The
+/// click is soft, so it is looked for in the onsets, where a sound out of a quiet stands out.
+fn downbeat(rises: &[f32], onsets: &[f32], period: f32, attack: usize) -> Option<f32> {
 	let slots = period.round() as usize;
-	let mut folded = vec![0.0_f32; slots];
-	for (index, rise) in rises.iter().enumerate() {
-		let through = (index as f64 / f64::from(period)).fract();
-		folded[(through * slots as f64) as usize % slots] += rise;
-	}
-	// A slot with half of each neighbour, since a beat that falls between two bins is in both.
-	let rise = |slot: usize| {
-		folded[slot] + (folded[(slot + slots - 1) % slots] + folded[(slot + 1) % slots]) / 2.0
+	let fold = |track: &[f32]| -> Vec<f32> {
+		let mut folded = vec![0.0_f32; slots];
+		for (index, value) in track.iter().enumerate() {
+			let through = (index as f64 / f64::from(period)).fract();
+			folded[(through * slots as f64) as usize % slots] += value;
+		}
+		// A slot with half of each neighbour, since a beat that falls between two bins is in both.
+		(0..slots)
+			.map(|slot| {
+				folded[slot]
+					+ (folded[(slot + slots - 1) % slots] + folded[(slot + 1) % slots]) / 2.0
+			})
+			.collect()
 	};
-	let slot = (0..slots).max_by(|&a, &b| rise(a).total_cmp(&rise(b)))?;
+	let loudness = fold(rises);
+	let slot = (0..slots).max_by(|&a, &b| loudness[a].total_cmp(&loudness[b]))?;
+
+	// The first peak on the way to the loudest place that is nearly as clear as the clearest.
+	let onsets = fold(onsets);
+	let before = |by: usize| onsets[(slot + 2 * slots - by) % slots];
+	let least = onsets.iter().copied().fold(f32::INFINITY, f32::min);
+	let most = (0..=attack).map(before).fold(least, f32::max);
+	let back = (1..=attack)
+		.rev()
+		.find(|&by| {
+			let here = before(by);
+			here - least >= CLEAR * (most - least)
+				&& here >= before(by - 1)
+				&& here >= before(by + 1)
+		})
+		.unwrap_or(0);
+
 	// The slot's middle: the period is not a whole number of bins, so a slot's rises are spread
 	// evenly across it.
 	let first = (slot as f32 + 0.5) / slots as f32 * period;
@@ -551,7 +584,12 @@ fn downbeat(rises: &[f32], period: f32) -> Option<f32> {
 			.fold((0, f32::NEG_INFINITY), |best, (class, &vote)| {
 				if vote > best.1 { (class, vote) } else { best }
 			});
-	Some(first + class as f32 * period)
+	let start = first + class as f32 * period - back as f32;
+	Some(if start < 0.0 {
+		start + 4.0 * period
+	} else {
+		start
+	})
 }
 
 /// How many interleaved samples one chroma sample stands for (PLAN §14e).
@@ -1378,6 +1416,28 @@ mod tests {
 		let downbeat = found.downbeat.expect("kicks have a downbeat");
 		let error = off_grid(downbeat, 0.0, 0.5);
 		assert!(error < 0.012, "{downbeat:?} is {error:.4} s off the kicks");
+	}
+
+	#[test]
+	fn the_beat_is_where_the_kick_starts_and_not_where_it_is_loudest() {
+		// Arrange: 120 BPM of kicks that open on a soft click and are loudest 25 ms later, in the
+		// bins of a 44.1 kHz stereo file (Q111).
+		const RATE: u32 = 88_200;
+		let samples: Vec<f32> = (0..20 * RATE)
+			.map(|sample| match (sample as f32 / RATE as f32 * 2.0).fract() {
+				through if through < 0.05 => 0.15,
+				through if through < 0.3 => 0.9,
+				_ => 0.01,
+			})
+			.collect();
+
+		// Act
+		let (_, found) = rhythm(&samples, RATE, 1);
+
+		// Assert
+		let downbeat = found.downbeat.expect("kicks have a downbeat");
+		let error = off_grid(downbeat, 0.0, 0.5);
+		assert!(error < 0.012, "{downbeat:?} is {error:.4} s off the click");
 	}
 
 	#[test]
