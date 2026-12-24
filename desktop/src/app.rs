@@ -2666,6 +2666,8 @@ impl Clecta {
 				position: deck.position,
 				rate: deck.rate,
 				grid: self.grid(id),
+				points: self.points(id),
+				looping: deck.looping,
 				loaded: deck.transport.has_track(),
 				// The audio really moving: the hold and the slider's pause end both leave the
 				// transport saying Playing over a paused device (Q95, PLAN §7c).
@@ -2804,12 +2806,6 @@ impl Clecta {
 			.track
 			.as_ref()
 			.and_then(|track| track.key);
-		let points = self.decks[id.index()]
-			.track
-			.as_ref()
-			.and_then(|track| self.cue_points.get(&track.path))
-			.copied()
-			.unwrap_or_default();
 		let panel = ui::deck::view(
 			id,
 			&self.decks[id.index()],
@@ -2817,7 +2813,7 @@ impl Clecta {
 			tempo,
 			key,
 			sync,
-			points,
+			self.points(id),
 			ring == Some(id),
 			sweep,
 		);
@@ -2839,6 +2835,16 @@ impl Clecta {
 		self.decks[id.index()].track.as_ref().and_then(|track| {
 			ui::corrected_tempo(&self.tempos, &track.path, Some(track.tempo)).flatten()
 		})
+	}
+
+	/// The loaded track's cue points (Q100), for its pads, its strip and its lane in the band.
+	fn points(&self, id: DeckId) -> CuePoints {
+		self.decks[id.index()]
+			.track
+			.as_ref()
+			.and_then(|track| self.cue_points.get(&track.path))
+			.copied()
+			.unwrap_or_default()
 	}
 
 	/// Where the loaded track's beats fall: the band draws them (PLAN §14f), and Sync. lines

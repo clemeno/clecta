@@ -1070,7 +1070,7 @@ is at, a set one sends the playhead there, a right-click empties it. While the t
 place taken is the nearest beat of its grid (§14f), because a hand is never on one to the
 millisecond; paused, it is exactly where the playhead was left. A jump is an ordinary seek
 (§14b), so it neither starts nor stops anything. Set pads are amber, and so are their lines on
-the strip.
+the strip and in the rhythm band (§14f).
 
 They live in `settings.json`, by path and in milliseconds, for the reason a corrected tempo does
 (§14d): nothing can work them out again. Unlike everything else in that file they are **kept when
@@ -1078,7 +1078,7 @@ the track is missing**, because the usual reason is a drive that is not plugged 
 
 **A loop is a number of beats** (Q101): `Loop 4` starts one at the nearest beat and, lit, lets
 the player out of it; `/2` and `×2` resize it, going round or not, from 1 beat to 32. It is dead
-on a track with no tempo. The strip shows it as an amber band.
+on a track with no tempo. The strip and the rhythm band show it as an amber tint.
 
 **It is not a seek at the end of each round.** That would be file reading on the audio thread
 every two seconds, a gap whenever it was late, and nothing at all on a WebM without cues, which
@@ -3406,6 +3406,8 @@ downbeat.
 - A **bar** is a full-height line over the music, in the text colour at half strength. The
   first draft drew bar lines under the music in the ticks' grey, and a bar then read as a
   beat: only its two ends showed.
+- A **cue point** is a full-height amber line and a **loop** an amber tint, over both: the
+  strip's own marks (§7d), close enough here to see which beat they are on.
 - Played audio is `primary` and audio still to come is `secondary`, with the playhead in
   `danger`: the strip's roles, so the two read as one design.
 

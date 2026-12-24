@@ -28,7 +28,9 @@ use iced::{Element, Event, Length, Rectangle, Size, Theme, mouse, window};
 
 use crate::stretch::Shared;
 
-use crate::deck::DeckId;
+use crate::deck::{DeckId, Loop};
+use crate::settings::CuePoints;
+use crate::ui::waveform::{LOOP_TINT, POINT};
 use crate::waveform::RHYTHM_STEP;
 
 /// The band's height: two lanes and the gap between them.
@@ -84,6 +86,9 @@ pub struct Lane<'a> {
 	/// The player's rate slider: how many seconds of file pass in one second of output.
 	pub rate: f32,
 	pub grid: Option<Grid>,
+	/// The track's cue points and the loop it is going round, marked as on the strip (Q100, Q101).
+	pub points: CuePoints,
+	pub looping: Option<Loop>,
 	/// The player has a track, so its lane can be grabbed (Q95, Q97).
 	pub loaded: bool,
 	/// The audio is actually running — playing, and neither held nor at the slider's pause
@@ -180,6 +185,7 @@ fn lane_at(lanes: &[Lane<'_>; 2], y: f32) -> Option<DeckId> {
 /// `secondary`, the playhead in `danger`. A beat tick is the background's stronger shade, at
 /// the lane's edges and under the music; a bar line is the text colour at half strength, over
 /// it — checked on a screenshot, where a bar line drawn under the music read as a beat tick.
+/// Cue points and the loop are the strip's amber, over both.
 impl<Message, Renderer> Widget<Message, Theme, Renderer> for Band<'_, Message>
 where
 	Renderer: renderer::Renderer,
@@ -436,6 +442,38 @@ where
 					iced::Color { a: 0.5, ..text },
 				);
 			}
+
+			// The loop, then the cue points, over the bar lines: a cue point is usually on one.
+			let amber = palette.warning.base.color;
+			let mark = |renderer: &mut Renderer, from: f64, to: f64, colour| {
+				if let Some((x, width)) = visible(from as f32, to as f32, bounds.width) {
+					fill(
+						renderer,
+						Rectangle {
+							x: bounds.x + x,
+							y: top,
+							width,
+							height: LANE,
+						},
+						colour,
+					);
+				}
+			};
+			if let Some(looping) = lane.looping {
+				mark(
+					renderer,
+					place(looping.start.as_secs_f64()),
+					place(looping.end().as_secs_f64()),
+					iced::Color {
+						a: LOOP_TINT,
+						..amber
+					},
+				);
+			}
+			for point in lane.points.into_iter().flatten() {
+				let left = place(f64::from(point) / 1000.0) - f64::from(POINT) / 2.0;
+				mark(renderer, left, left + f64::from(POINT), amber);
+			}
 		}
 
 		// Last, and across both lanes: one playhead, which is what the two are compared at.
@@ -477,6 +515,14 @@ fn level(envelope: &[u8], from: f64, to: f64) -> u8 {
 	envelope
 		.get(first..last)
 		.map_or(0, |steps| steps.iter().copied().max().unwrap_or(0))
+}
+
+/// The part of a mark reaching from `from` to `to`, in pixels, that a lane `width` wide shows: where
+/// it starts, and how wide it is. `None` once all of it is off an end. Nothing else would cut it
+/// there: a quad is drawn wherever it is put, over the lane's label or past the band.
+fn visible(from: f32, to: f32, width: f32) -> Option<(f32, f32)> {
+	let (from, to) = (from.max(0.0), to.min(width));
+	(to > from).then_some((from, to - from))
 }
 
 /// Every beat of a grid between two moments of the file, as `(time, is the first of a bar)`.
@@ -543,6 +589,18 @@ mod tests {
 		assert_eq!(level(&envelope, 5.0, 6.0), 0, "past the end");
 		assert_eq!(level(&[], 0.0, 1.0), 0, "nothing scanned");
 		assert_eq!(level(&envelope, f64::NAN, 0.01), 0, "not a number");
+	}
+
+	#[test]
+	fn a_mark_is_cut_at_the_lanes_ends_and_gone_past_them() {
+		// Act / Assert: a loop inside the lane, hanging off either end, wider than the lane, and
+		// off it altogether, on both sides.
+		assert_eq!(visible(100.0, 300.0, 800.0), Some((100.0, 200.0)));
+		assert_eq!(visible(-50.0, 300.0, 800.0), Some((0.0, 300.0)));
+		assert_eq!(visible(700.0, 900.0, 800.0), Some((700.0, 100.0)));
+		assert_eq!(visible(-50.0, 900.0, 800.0), Some((0.0, 800.0)));
+		assert_eq!(visible(-90.0, -10.0, 800.0), None);
+		assert_eq!(visible(810.0, 900.0, 800.0), None);
 	}
 
 	#[test]
@@ -621,6 +679,8 @@ mod tests {
 			position: Duration::ZERO,
 			rate: 1.0,
 			grid: None,
+			points: CuePoints::default(),
+			looping: None,
 			loaded,
 			running: loaded,
 			clock: None,

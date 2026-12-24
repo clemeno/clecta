@@ -39,7 +39,11 @@ const PLAYHEAD: f32 = 2.0;
 const EDGE: f32 = 1.0;
 
 /// The width of a cue point's mark (Q100): a playhead's, since it is where one will be sent.
-const POINT: f32 = 2.0;
+/// The rhythm band marks one the same way, and a loop with the same tint.
+pub const POINT: f32 = 2.0;
+
+/// How strongly a loop's stretch is tinted (Q101): enough to see, with the music readable under it.
+pub const LOOP_TINT: f32 = 0.35;
 
 /// The shortest bar drawn for a column that has *any* signal in it. Digital silence stays
 /// flat, but a quiet passage still reads as "there is a track here", which is the
@@ -443,7 +447,10 @@ where
 					},
 					..Default::default()
 				},
-				iced::Color { a: 0.35, ..amber },
+				iced::Color {
+					a: LOOP_TINT,
+					..amber
+				},
 			);
 		}
 		for point in &self.points {
