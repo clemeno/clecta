@@ -73,8 +73,8 @@ track, not the deck: loaded in the other player, it is there too.
 _Avoid_: cue alone — a cue is a queue; marker, hot cue
 
 **Loop**:
-A whole number of beats, 1 to 32, that a deck goes round until it is let out. It belongs to the
-deck and ends with the track it was made on.
+A stretch of the track, from a thirty-second of a beat to 32 beats, that a deck goes round until
+it is let out. It belongs to the deck and ends with the track it was made on.
 _Avoid_: repeat, which would be a whole track played again
 
 ## The queues

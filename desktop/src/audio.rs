@@ -293,7 +293,7 @@ impl Engine {
 		let turn = shared.go_round(looping.start, looping.end());
 		let from = looping.start.saturating_sub(ROUND_LEAD);
 		let ahead = shared.decoded().saturating_sub(looping.start);
-		let length = ahead.max(looping.beat * Loop::LONGEST) + ROUND_SPARE;
+		let length = ahead.max(looping.beat.mul_f64(Loop::LONGEST)) + ROUND_SPARE;
 		let path = path.to_path_buf();
 		std::thread::spawn(move || match groove(&path, from, length) {
 			Ok(round) => shared.offer_round(turn, round),
@@ -1414,7 +1414,7 @@ pub(crate) mod tests {
 		let looping = Loop {
 			start: Duration::from_secs(1),
 			beat: Duration::from_millis(500),
-			beats: 2,
+			beats: 2.0,
 		};
 		engine.go_round(DeckId::One, &path, looping);
 		// The drain runs far faster than a device, so the audio is waited for before playing.
@@ -1438,7 +1438,7 @@ pub(crate) mod tests {
 		let far = Loop {
 			start: Duration::from_secs(1),
 			beat: Duration::from_millis(50),
-			beats: 2,
+			beats: 2.0,
 		};
 		engine.go_round(DeckId::One, &path, far);
 		let reaches = loop {

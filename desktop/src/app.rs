@@ -355,7 +355,7 @@ pub enum Message {
 	/// A player's **Loop** (Q101): round so many beats from here, or out of the loop it is in.
 	LoopPressed(DeckId),
 	/// …made this many beats long, the one it is in included.
-	LoopSized(DeckId, u32),
+	LoopSized(DeckId, f64),
 	/// …and moved by one beat (Q102): later, or earlier.
 	LoopMoved(DeckId, bool),
 	/// Work out the waveform, the length and the music's edges for every media file in the

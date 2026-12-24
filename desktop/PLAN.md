@@ -1077,9 +1077,10 @@ They live in `settings.json`, by path and in milliseconds, for the reason a corr
 the track is missing**, because the usual reason is a drive that is not plugged in today.
 
 **A loop is a number of beats** (Q101): `Loop 4` starts one at the nearest beat and, lit, lets
-the player out of it; `/2` and `×2` resize it, going round or not, from 1 beat to 32; `◄` and `►`
-move it by one beat (Q102), and are dead until there is a loop to move. The whole of it is dead
-on a track with no tempo. The strip and the rhythm band show it as an amber tint.
+the player out of it; `/2` and `×2` resize it, going round or not, from 1/32 of a beat (Q103) to
+32 beats; `◄` and `►` move it by one beat (Q102), and are dead until there is a loop to move. The
+whole of it is dead on a track with no tempo. The strip and the rhythm band show it as an amber
+tint.
 
 **It is not a seek at the end of each round.** That would be file reading on the audio thread
 every two seconds, a gap whenever it was late, and nothing at all on a WebM without cues, which
@@ -1090,7 +1091,7 @@ to the sample. Because every mode reads through `Stretched::input`, a loop works
 rate slider, the key lock and the nudges without knowing about them.
 
 - **The seam** fades the end of the round into the audio before its start over 512 samples,
-  about 6 ms of a stereo file.
+  about 6 ms of a stereo file, and never over more than half the loop.
 - **Late audio joins in phase.** If the decode lands after the loop's end has gone by, the player
   enters the round where it would have been had it been on time. Measured on real files, it lands
   13 to 75 ms after the press.
@@ -1101,7 +1102,7 @@ rate slider, the key lock and the nudges without knowing about them.
   the first 100 ms after a seek and exact after 200.
 
 **What ends it**: the button, a jump or a click outside it, Stop, the track being replaced. A
-seek inside it does not. Sync. lands inside it, a whole number of beats from where it aimed. A
+seek inside it does not. Sync. lands inside it, a whole number of rounds from where it aimed. A
 player going round never hands over early (§7b): *Skip blanks* waits until it is let out. A loop
 that would run past the track's end is refused with a notice, and leaves what was playing alone.
 
@@ -3599,6 +3600,7 @@ decided.
 | Q100 | Where a track's cue points live, and what puts one down | **Four pads per track, in `settings.json`; the user asked for cue points (2026-12-23).** An empty pad pressed takes the place, a set one goes there, a right-click clears it: no mode and no second row of buttons. Playing, the place is the nearest beat; paused, the exact playhead. Kept by path in milliseconds, and kept when the file is missing, unlike a corrected tempo: an unplugged drive must not lose them. Rejected: the cache, which **Clear cache** empties; jumps that wait for the beat, which need timing inside the audio thread, as in Q94; and keyboard shortcuts, which nobody asked for | §7d, §11 |
 | Q101 | How a loop goes round | **From memory, not by seeking back each round; the user asked for loops (2026-12-23).** Whole beats, 1 to 32, 4 to begin with. A seek per round would read the file on the audio thread, and a WebM without cues cannot seek back at all (Q86). So the piece is decoded once on its own thread, like a scratch's groove (Q98), while the track's decoder waits where it is. Checked against straight playback on real files: an MP3 and an M4A line up to the frame, a WebM is a constant 1 ms off, as after every seek in one. The size is the player's, survives a load and is not saved. Ended by a seek outside it, and never handed over early | §7d, §7b |
 | Q102 | What moving a loop does to what is playing | **As little as it can: the loop moves by one beat, and the player is never sent anywhere; the user asked for the two buttons (2026-12-24).** Moved ahead of the playhead, the track plays on into it; moved behind, the player rejoins it a whole number of rounds back, so on the same part of the beat, as when a loop's audio lands late (Q101). Rejected: a seek per press, a break in the sound even when the playhead is still inside. A loop can now sit any distance behind the decoder, so its audio is decoded as far as that, not only for the longest loop | §7d |
+| Q103 | How short a loop can be | **A thirty-second of a beat, by `/2` below 1: 1/2, 1/4, 1/8, 1/16, 1/32; the user asked for it (2026-12-24).** Revisits Q101's whole beats. That is 15 ms at 125 BPM, shorter than one block of the key lock and close to the seam, so the seam is at most half the loop, the playhead allows for several rounds a block, and the rhythm band draws the reading itself instead of gliding between two. The start is still the nearest whole beat, where the attack is. A track let out of one is wherever it was in the beat, and Sync. puts it back. Rejected: a silent playhead running on underneath, to come back in time by itself, which nobody asked for | §7d, §14f |
 
 Nothing is open. Q5 and Q6 were the two the plan deliberately left for a compiler to
 answer; both were settled by a throwaway spike, which is now deleted — what it proved

@@ -61,7 +61,7 @@ pub fn view(
 	// user learns the layout from the empty state.
 	let transport_button = |label: &'static str, event: deck::Event, enabled: bool| {
 		button(text(label).size(18))
-			.padding([4, 10])
+			.padding([4, 9])
 			.on_press_maybe(enabled.then_some(Message::Transport(id, event)))
 	};
 
@@ -144,11 +144,11 @@ pub fn view(
 				transport_button("⏸", deck::Event::Pause, deck.is_playing()),
 				transport_button("⏹", deck::Event::Stop, loaded),
 				button(text("Load…").size(13))
-					.padding([6, 8])
+					.padding([6, 6])
 					.on_press(Message::LoadPressed(id)),
 				// Dead when there is nothing to take out, like every control in this panel.
 				button(text("Unload").size(13))
-					.padding([6, 8])
+					.padding([6, 6])
 					.on_press_maybe(loaded.then_some(Message::UnloadPressed(id))),
 				Space::new().width(Fill),
 				loop_buttons(id, deck, loaded && tempo.is_some()),
@@ -223,12 +223,12 @@ fn point(id: DeckId, pad: usize, at: Option<u32>, loaded: bool) -> Element<'stat
 fn loop_buttons(id: DeckId, deck: &Deck, countable: bool) -> Element<'static, Message> {
 	let beats = deck.loop_beats;
 	let live = countable || deck.looping.is_some();
-	let sized = |label: &'static str, beats: u32| {
+	let sized = |label: &'static str, beats: f64| {
 		button(text(label).size(11))
 			.padding([2, 6])
 			.style(button::text)
 			.on_press_maybe(
-				(live && (1..=Loop::LONGEST).contains(&beats))
+				(live && (Loop::SHORTEST..=Loop::LONGEST).contains(&beats))
 					.then_some(Message::LoopSized(id, beats)),
 			)
 	};
@@ -241,8 +241,8 @@ fn loop_buttons(id: DeckId, deck: &Deck, countable: bool) -> Element<'static, Me
 	};
 	row![
 		moved("◄", false),
-		button(text(format!("Loop {beats}")).size(13))
-			.padding([6, 10])
+		button(text(format!("Loop {}", Loop::size(beats))).size(13))
+			.padding([6, 6])
 			.style(if deck.looping.is_some() {
 				button::warning
 			} else {
@@ -250,8 +250,8 @@ fn loop_buttons(id: DeckId, deck: &Deck, countable: bool) -> Element<'static, Me
 			})
 			.on_press_maybe(live.then_some(Message::LoopPressed(id))),
 		moved("►", true),
-		sized("/2", beats / 2),
-		sized("×2", beats * 2),
+		sized("/2", beats / 2.0),
+		sized("×2", beats * 2.0),
 	]
 	.align_y(Center)
 	.into()

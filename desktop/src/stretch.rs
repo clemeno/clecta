@@ -554,7 +554,9 @@ impl<S: Source> Stretched<S> {
 				.checked_sub(length)
 				.and_then(|at| self.looped(round.as_deref(), at))
 		{
-			let left = (end - self.fed) as f32 / SEAM as f32;
+			// At most half the loop, or a very short one (Q103) would start already half faded.
+			let seam = SEAM.min(length / 2).max(1);
+			let left = ((end - self.fed) as f32 / seam as f32).min(1.0);
 			sample = sample * left + before * (1.0 - left);
 		}
 		self.fed += 1;
@@ -575,7 +577,8 @@ impl<S: Source> Stretched<S> {
 		let mut at = self.fed.saturating_sub(ahead);
 		let (landed, back) = self.turned;
 		if at < landed {
-			at += back;
+			// Several times, for a loop shorter than what is waiting to be heard (Q103).
+			at += (landed - at).div_ceil(back) * back;
 		}
 		self.shared.position.store(at, Ordering::Relaxed);
 		self.shared.decoded.store(self.read, Ordering::Relaxed);
@@ -1197,6 +1200,51 @@ mod tests {
 				}
 			}
 			assert!((5..=7).contains(&turns), "locked {locked}: {turns} rounds");
+		}
+	}
+
+	#[test]
+	fn a_loop_shorter_than_a_block_or_its_own_seam_still_goes_round() {
+		// Arrange: 15 ms, a thirty-second of a beat at 125 BPM, and 4 ms, less than the seam.
+		for millis in [15, 4] {
+			for locked in [None, Some(false), Some(true)] {
+				let (ramp, shared, mut wrapped) = record();
+				let start = Duration::from_secs(1);
+				let turn = shared.go_round(start, start + Duration::from_millis(millis));
+				shared.offer_round(turn, round(&ramp));
+				if let Some(locked) = locked {
+					shared.set_rate(1.5);
+					shared.set_lock(locked);
+				}
+				pull(&mut wrapped, 1.2);
+
+				// Act / Assert: the playhead never leaves it, though a block is several rounds.
+				let end = 1.0 + millis as f64 / 1_000.0;
+				let mut heard = Vec::new();
+				for _ in 0..50 {
+					heard.extend(pull(&mut wrapped, 0.01));
+					let at = shared.position().as_secs_f64();
+					assert!(
+						(0.9999..end + 0.0001).contains(&at),
+						"{millis} ms, {locked:?}: the playhead at {at}"
+					);
+				}
+
+				// And no click where it turns. At the track's own speed, the largest step is the
+				// fade's: the whole loop's climb undone over the seam, half the loop at least.
+				if locked.is_none() {
+					let step = heard
+						.windows(3)
+						.map(|three| (three[2] - three[0]).abs())
+						.fold(0.0, f32::max);
+					let climb = 1.0 / ramp.len() as f32 * 2.0;
+					assert!(
+						step < climb * 4.0,
+						"{millis} ms: a step of {} frames' climb",
+						step / climb
+					);
+				}
+			}
 		}
 	}
 

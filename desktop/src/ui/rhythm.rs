@@ -63,6 +63,10 @@ const PLAYHEAD: f32 = 2.0;
 const BAR_LINE: f32 = 2.0;
 const BEAT_TICK: f32 = 1.0;
 
+/// The narrowest a loop is drawn, in pixels. The shortest are two (Q103), and the playhead going
+/// round in one would hide it.
+const LOOP: f32 = 3.0 * PLAYHEAD;
+
 /// How far a beat tick reaches in from each edge of its lane, as a fraction of the lane. A bar
 /// line runs the lane's full height; a beat is marked at the edges only, so the loudness it
 /// sits on stays readable between the two halves of the mark.
@@ -96,6 +100,18 @@ pub struct Lane<'a> {
 	pub running: bool,
 	/// The player's live playhead and rate, read every frame (Q96). `None` with no device.
 	pub clock: Option<&'a Shared>,
+}
+
+impl Lane<'_> {
+	/// Whether the drawn playhead moves on by itself between readings (Q96). Not round a loop so
+	/// short (Q103) that going back to its start is less than `SNAP` and a reading's lag: that
+	/// would pass for an error to glide out of, and the playhead be drawn past the loop's end.
+	fn glides(&self) -> bool {
+		self.running
+			&& self
+				.looping
+				.is_none_or(|looping| looping.length().as_secs_f64() >= 2.0 * SNAP)
+	}
 }
 
 /// Both lanes, Player 1 above Player 2, what a press on one says, and where a drag let go.
@@ -234,7 +250,7 @@ where
 						.map_or(lane.position, Shared::position)
 						.as_secs_f64();
 					*shown = Some(match (*shown, lane.clock) {
-						(Some(was), Some(clock)) if lane.running => {
+						(Some(was), Some(clock)) if lane.glides() => {
 							follow(was, heard, f64::from(clock.rate()), dt)
 						}
 						_ => heard,
@@ -460,10 +476,11 @@ where
 				}
 			};
 			if let Some(looping) = lane.looping {
+				let from = place(looping.start.as_secs_f64());
 				mark(
 					renderer,
-					place(looping.start.as_secs_f64()),
-					place(looping.end().as_secs_f64()),
+					from,
+					place(looping.end().as_secs_f64()).max(from + f64::from(LOOP)),
 					iced::Color {
 						a: LOOP_TINT,
 						..amber
@@ -669,6 +686,51 @@ mod tests {
 			10.5,
 			"a frame half a second late"
 		);
+	}
+
+	#[test]
+	fn the_drawn_playhead_stays_in_the_loop_it_goes_round() {
+		// Arrange: loops from 32 beats to a thirty-second of one, at 125 BPM, played at 150% by an
+		// audio thread that publishes in steps, as above.
+		let (rate, step, dt) = (1.5, 0.023 * 1.5, 1.0 / 60.0);
+		let mut beats = Loop::LONGEST;
+		while beats >= Loop::SHORTEST {
+			let looping = Loop {
+				start: Duration::from_secs(10),
+				beat: Duration::from_millis(480),
+				beats,
+			};
+			let lane = Lane {
+				envelope: &[],
+				position: Duration::ZERO,
+				rate: 1.5,
+				grid: None,
+				points: CuePoints::default(),
+				looping: Some(looping),
+				loaded: true,
+				running: true,
+				clock: None,
+			};
+			let length = looping.length().as_secs_f64();
+			let heard = |t: f64| 10.0 + ((t * rate / step).floor() * step) % length;
+
+			// Act: two rounds of the longest, frame by frame.
+			let mut shown = heard(0.0);
+			let mut worst = 0.0_f64;
+			for frame in 1..1_300 {
+				let heard = heard(f64::from(frame) * dt);
+				shown = if lane.glides() {
+					follow(shown, heard, rate, dt)
+				} else {
+					heard
+				};
+				worst = worst.max(shown - (10.0 + length)).max(10.0 - shown);
+			}
+
+			// Assert: never out of it by more than a step, which is how far a reading lags.
+			assert!(worst < step, "{beats} beats: {worst:.3} s out of the loop");
+			beats /= 2.0;
+		}
 	}
 
 	#[test]

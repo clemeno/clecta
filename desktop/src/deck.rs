@@ -117,22 +117,39 @@ pub fn transition(state: Transport, event: Event) -> Transport {
 	}
 }
 
-/// A stretch of the track a player goes round (Q101): a whole number of beats from `start`, so
-/// that every round lands on the beat of the last.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A stretch of the track a player goes round (Q101): so many beats from `start`, or a half, a
+/// quarter and so on of one (Q103), so that every round lands in time with the last.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Loop {
 	pub start: Duration,
 	/// How long one beat of the track is.
 	pub beat: Duration,
-	pub beats: u32,
+	/// A power of two, which halving and doubling keep exact.
+	pub beats: f64,
 }
 
 impl Loop {
 	/// The longest loop, in beats: eight bars, the length of a phrase in most dance music.
-	pub const LONGEST: u32 = 32;
+	pub const LONGEST: f64 = 32.0;
+
+	/// The shortest, 15 ms at 125 BPM: a buzz rather than a rhythm (Q103).
+	pub const SHORTEST: f64 = 1.0 / 32.0;
+
+	/// A size as the button says it: `4`, or `1/4`.
+	pub fn size(beats: f64) -> String {
+		if beats < 1.0 {
+			format!("1/{}", 1.0 / beats)
+		} else {
+			beats.to_string()
+		}
+	}
+
+	pub fn length(self) -> Duration {
+		self.beat.mul_f64(self.beats)
+	}
 
 	pub fn end(self) -> Duration {
-		self.start + self.beat * self.beats
+		self.start + self.length()
 	}
 
 	pub fn contains(self, at: Duration) -> bool {
@@ -152,7 +169,7 @@ impl Loop {
 	/// The place in the loop that is a whole number of rounds from `at`: the same beat, and the
 	/// same place in it.
 	pub fn around(self, at: Duration) -> Duration {
-		let length = (self.beat * self.beats).as_secs_f64();
+		let length = self.length().as_secs_f64();
 		let into = (at.as_secs_f64() - self.start.as_secs_f64()).rem_euclid(length);
 		self.start + Duration::try_from_secs_f64(into).unwrap_or_default()
 	}
@@ -213,7 +230,7 @@ pub struct Deck {
 	pub looping: Option<Loop>,
 	/// How many beats the next loop is, which the buttons beside it halve and double. A switch
 	/// like the two above: it survives loads.
-	pub loop_beats: u32,
+	pub loop_beats: f64,
 }
 
 impl Default for Deck {
@@ -233,7 +250,7 @@ impl Default for Deck {
 			key_lock: false,
 			looping: None,
 			// A bar.
-			loop_beats: 4,
+			loop_beats: 4.0,
 		}
 	}
 }
@@ -374,9 +391,9 @@ impl Deck {
 		let track = self.track.as_ref()?;
 		if track.duration.is_some_and(|length| looping.end() > length) {
 			return Some(format!(
-				"{}: the track ends before {} beats from here",
+				"{}: the track ends before Loop {} does",
 				id.label(),
-				looping.beats
+				Loop::size(looping.beats)
 			));
 		}
 		if let Some(engine) = engine {
@@ -758,7 +775,7 @@ mod tests {
 	const BAR: Loop = Loop {
 		start: Duration::from_secs(10),
 		beat: Duration::from_millis(500),
-		beats: 4,
+		beats: 4.0,
 	};
 
 	#[test]
@@ -796,14 +813,14 @@ mod tests {
 		player.go_round(DeckId::One, BAR, &SILENT);
 
 		// Act: doubled to fourteen, which fits, and again to eighteen, which does not.
-		let fits = player.go_round(DeckId::One, Loop { beats: 8, ..BAR }, &SILENT);
-		let past = player.go_round(DeckId::One, Loop { beats: 16, ..BAR }, &SILENT);
+		let fits = player.go_round(DeckId::One, Loop { beats: 8.0, ..BAR }, &SILENT);
+		let past = player.go_round(DeckId::One, Loop { beats: 16.0, ..BAR }, &SILENT);
 
 		// Assert: said, and still going round the eight.
 		assert_eq!(fits, None);
-		assert!(past.is_some_and(|notice| notice.contains("16 beats")));
-		assert_eq!(player.looping, Some(Loop { beats: 8, ..BAR }));
-		assert_eq!(player.loop_beats, 8);
+		assert!(past.is_some_and(|notice| notice.contains("Loop 16")));
+		assert_eq!(player.looping, Some(Loop { beats: 8.0, ..BAR }));
+		assert_eq!(player.loop_beats, 8.0);
 	}
 
 	#[test]
@@ -819,6 +836,21 @@ mod tests {
 			..BAR
 		};
 		assert_eq!(first.moved(false), None, "0.2 s before the track");
+	}
+
+	#[test]
+	fn a_loop_halves_down_to_a_thirty_second_of_a_beat() {
+		// Act: every size there is, from the longest down.
+		let sizes: Vec<f64> = std::iter::successors(Some(Loop::LONGEST), |beats| Some(beats / 2.0))
+			.take_while(|beats| *beats >= Loop::SHORTEST)
+			.collect();
+
+		// Assert: named as the button names them, and as long as they say.
+		let names: Vec<String> = sizes.iter().copied().map(Loop::size).collect();
+		assert_eq!(names.join(" "), "32 16 8 4 2 1 1/2 1/4 1/8 1/16 1/32");
+		let length = |beats| Loop { beats, ..BAR }.length();
+		assert_eq!(length(32.0), Duration::from_secs(16));
+		assert_eq!(length(Loop::SHORTEST), Duration::from_micros(15_625));
 	}
 
 	#[test]
