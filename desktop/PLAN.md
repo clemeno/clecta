@@ -632,8 +632,8 @@ Two rules keep the automatic start honest:
   restarting a track nobody queued, which is the one way an automatic start could play the
   wrong thing. `advance` checks that the loaded track is the one it just took.
 
-The switches are a settings change and not an edit: they mark the file dirty without going
-through `queued`, because nothing was added and there is nothing new to measure.
+The switches are a settings change and not an edit: nothing was added, so there is nothing new
+to measure.
 
 ### The selection is the hard part
 
@@ -1761,16 +1761,15 @@ aesthetic: it is the requirement.
   app menu's **Quit** run `applicationWillTerminate`, which winit converts to
   `LoopExiting`; iced 0.14 does not implement winit's `ApplicationHandler::exiting`, so
   the event is dropped before any clecta code sees it. There is no hook to add — the
-  design had to change, not the wiring. So a `dirty` flag is set by the six things worth
-  keeping, and a `time::every(2s)` subscription **exists only while `dirty` is true**,
-  saving and clearing it. Nothing ticks at rest, and quitting any way at all costs at most
+  design had to change, not the wiring. So what would be written is compared with what the
+  file says after every update (Q108), and a `time::every(2s)` subscription **exists only while
+  the two differ**, writing it. Nothing ticks at rest, and quitting any way at all costs at most
   the last two seconds. Strictly a *throttle*, not a debounce: the write lands two seconds
   after the **first** change of a burst rather than being postponed for as long as a fader
-  keeps moving, which caps the exposure instead of extending it. Two things this earned:
-  marking the window dirty unconditionally made **every launch rewrite the file it had
-  just read**, because creating the window emits a resize event carrying the size that was
-  just asked for — so the resize arm compares before it marks; and `boot` clears the flag
-  after restoring the last folder, since restoring is not a change. The write goes through a
+  keeps moving, which caps the exposure instead of extending it. Restoring is not a change: what the
+  app gathers once it is up is what it takes the file to say, and the resize that creating the
+  window reports, carrying the size that was just asked for, differs from nothing — flagged by
+  hand, it had once made **every launch rewrite the file it had just read**. The write goes through a
   temporary file and a rename (Q87), so a crash *mid-write* leaves the previous file whole.
   **The remaining gap is a kill or a crash within
   two seconds of a change**, which is the honest cost of not writing per slider frame.
@@ -1781,7 +1780,7 @@ aesthetic: it is the requirement.
   right after they set it. Navigating and quitting inside two seconds is not a corner case —
   it is what "open the folder and go" looks like.
 
-  It cost four lines and no new state, because `dirty` already says exactly the right thing:
+  It cost four lines and no new state, because the comparison already says the right thing:
   a listing flushes **only when something is actually unsaved**. That guard is what keeps a
   refresh, and the listing that opens the app, from writing a file they did not change. A
   listing that *fails* does not flush — the folder is still shown, so the throttle will
@@ -3510,7 +3509,7 @@ decided.
 | Q4 | Targets + portability | **Windows 11 + macOS Sequoia Intel**, dual CI, and **portability as a hard requirement**: everything written goes to `clecta-data/` beside the app, including beside the `.app` rather than inside it | §1, §9, §11, §12 |
 | Q5 | Splitters | **`widget::pane_grid`**, not a hand-rolled third implementation. Spiked: the fixed layout fits, reordering is opt-in, the fold costs ~14 lines | §6 |
 | Q6 | Files pane rows | **`scrollable(column(rows))`**, not `widget::table`. Spiked: `table` has no row element, so a row cannot carry a selected state | §9 |
-| Q7 | When to save | **A `dirty` flag and a 2s throttle**, alongside the write at close. Not a design preference — the smoke test showed ⌘Q never reaches the app, so saving only at exit lost the settings for the ordinary way of quitting a Mac app | §11, §12 |
+| Q7 | When to save | **A `dirty` flag and a 2s throttle**, alongside the write at close. Not a design preference — the smoke test showed ⌘Q never reaches the app, so saving only at exit lost the settings for the ordinary way of quitting a Mac app. *The flag is gone since Q108*; the throttle stays | §11, §12 |
 | Q8 | Sizing the peak array | **Halve as it fills**, never divide. The sample count is not knowable up front — a stream has no duration at all — so the mipmap replaces the branch instead of guarding it, in one pass and for a file of any length | §14a |
 | Q9 | Drawing the waveform | **A custom `advanced::Widget`**, not `canvas`. The plan called for the `Widget` as the lesson (§16), and laziness agreed for once: `advanced` is a feature toggle that adds nothing to `Cargo.lock`, while `canvas` would pull `lyon` in to tessellate rectangles | §14a, §12 |
 | Q10 | Picking colours from a palette | **Compare the values, never trust the role name.** Not a preference either: `background.weak` is what `rounded_box` paints a panel, so a strip using it for its bed drew nothing at all | §14a |
@@ -3615,6 +3614,7 @@ decided.
 | Q105 | Where the arithmetic of beats lives | **In `grid.rs`, pure, with the band only drawing it.** The grid was born in `ui/rhythm.rs` as something to draw, which is where Q42 puts a view's own decision. Then Sync. (Q94), the cue points (Q100) and the loops (Q101) came to land on it, so the app was asking a view where the beats are, and the length of a beat was worked out in three places, each with its own guard against a tempo that is none. One `period` now, behind `beat`, `Grid::beats`, `Grid::nearest` and `Grid::aligned`, and "on the nearest beat" has a test, which it had not inside the app. `Loop` stays on the deck: it carries the beat it was made with, and asks the grid nothing | §14f, §7c, §7d, Q42 |
 | Q106 | Who holds the two decks and the engine | **One module, `decks.rs`, as Q47 did for the three queues.** Rate, Sync., nudge, hold, scratch, loops and the device's return each came with a method on `Deck` taking the engine, an arm in the app that looked the deck up by index and passed the engine along, and often a field of the app's: 48 lookups, 19 hand-overs of the engine, and "is the record really turning" written in both files. `Decks` owns the pair, the engine, the crossfader and whose nudge or hold it is. The app reads a deck by indexing and **cannot change one that way**: there is no `IndexMut`, so a change that skips the audio does not compile. What the decks cannot know comes in with the call, as in Q76 and Q78: a corrected tempo, and whether a queue cuts in early. This revises one word of Q48, whose engine was "passed in": `Deck` still takes it and still pairs each decision with its effect, and `None` is still the whole state machine, but only `Decks` passes it. The engine's stand-in in the tests is the one Q84 made, a real engine whose mixer a thread drains, so no trait was added. The handover stays where Q78 put it, and `advance` in the app, for the load is followed by a scan and a notice | §7, §8, §11, Q47, Q48, Q55, Q78 |
 | Q107 | How decoded audio is handed to the audio thread | **Through one type, `Lent`, for the hand (Q98) and the loop (Q101) alike.** Both want the same thing: a piece of the file decoded on a thread of its own, there for the audio thread to take without ever waiting, and dropped if it is not wanted any more when it lands. Each had its own number, slot and rule for "not wanted", and the loop's was wrong by a hair: it emptied the slot, let go of the lock, and only then counted, so the last loop's audio landing in between passed for the new one's. A test that lands grooves as fast as a thread can failed on that order and holds on this one, which does both under the lock. What differs is said by who gives up and when: a new source for the hand, any change of loop for the loop. `Engine::lend` is the one place a thread is started for it. `stretch.rs` moved inside `audio` with it, because its interface was open to the whole app: the rhythm band could have set the rate or dropped a loop, and used three methods of fourteen. Now only `audio` can call the rest, and the compiler says so | §7c, §7d, Q98, Q101 |
+| Q108 | How the app knows something is unsaved | **By comparing what it would write with what the file says, not by a flag.** Q7's `dirty` was set by six things, and by hand in seventeen places by now, each new setting relying on its arm to remember: one that forgot would be lost on ⌘Q, and no test would say so. None had, yet. `unsaved` asks it once, where the autosave timer is decided, so Q7's two promises stand: a write every 2 s at most, and nothing ticking at rest. A value put back within the 2 s is now not written at all. The price is a copy of the settings per update, 20 µs for a night's queues and a hundred tracks corrected and cued, and 0.6 ms for two thousand, measured; past that the answer is the one §14d already gives, a file of their own. `boot` is in two for it, the device and the cache in one half and the restored app in the other, so a test can build the app: it holds that every field of the file comes back and is gathered again, and refuses a field left at its default in its own fixture, which is how a forgotten one would hide. The same door let the handover's skip of a file that will not load (Q82) have its test | §11, §14d, Q7, Q82 |
 
 Nothing is open. Q5 and Q6 were the two the plan deliberately left for a compiler to
 answer; both were settled by a throwaway spike, which is now deleted — what it proved

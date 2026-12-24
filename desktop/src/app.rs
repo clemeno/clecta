@@ -378,8 +378,8 @@ pub enum Message {
 	/// The window was resized. Recorded, then saved with everything else once the app has
 	/// been still for `SAVE_AFTER`.
 	WindowResized(Size),
-	/// The autosave timer fired: something changed `SAVE_AFTER` ago. Only ever sent while
-	/// `dirty`, because the subscription that sends it does not otherwise exist.
+	/// The autosave timer fired: something changed `SAVE_AFTER` ago. Only ever sent while there
+	/// is something `unsaved`, because the subscription that sends it does not otherwise exist.
 	SaveSettings,
 	/// The window's close button. Writes `settings.json` and exits. **Not** ⌘Q, which
 	/// never reaches the app at all — see `SAVE_AFTER`.
@@ -439,12 +439,11 @@ pub struct Clecta {
 	/// The one line of feedback the app gives: what loaded, what would not decode, what
 	/// the audio device is (PLAN §7).
 	notice: String,
-	/// A persisted setting has changed and is not on disk yet. Drives the autosave
-	/// subscription, which exists only while this is true — and is what lets a successful
-	/// folder listing flush early without turning every refresh into a write.
-	dirty: bool,
+	/// What the settings file says: what this run restored, then what it last wrote. Anything
+	/// different is `unsaved`.
+	saved: Settings,
 	/// The watcher saw the folder change and the listing has not caught up yet. Drives the
-	/// settle timer the same way `dirty` drives the autosave: it exists only while this is
+	/// settle timer the same way `unsaved` drives the autosave: it exists only while this is
 	/// true, so a folder nothing is happening in costs nothing (PLAN §9).
 	stale: bool,
 	/// The same, for the folders the tree shows open.
@@ -637,14 +636,6 @@ impl RowMenu {
 
 impl Clecta {
 	fn boot(settings: Settings) -> (Self, Task<Message>) {
-		// Built by splitting rather than from a `Configuration`, because
-		// `with_configuration` does not return the `Split` handle and the fold needs one.
-		let (mut panes, files_pane) = pane_grid::State::new(Section::Files);
-		let (_tree_pane, tree_split) = panes
-			.split(Axis::Vertical, files_pane, Section::Tree)
-			.expect("splitting the only pane always succeeds");
-		panes.resize(tree_split, TREE_RATIO);
-
 		let (engine, notice, watching) = match open_engine(0) {
 			Ok((engine, watching)) => {
 				let notice = format!("audio device: {}", engine.description());
@@ -654,6 +645,37 @@ impl Clecta {
 			// button to try again at once is in the status bar.
 			Err(error) => (None, format!("no audio: {error:#}"), Task::none()),
 		};
+
+		// Opened here rather than lazily, for the same reason `Settings::load` is read before the
+		// window exists: it is one small file, once, and everything after it wants to know whether
+		// there is a cache to ask (PLAN §11a).
+		let cache = Arc::new(Cache::open(&paths::data_dir().join(CACHE_FILE)));
+		// Drop entries whose file is gone. The one job in the app that gets a bare thread
+		// rather than `off_thread`: nothing waits for the answer and nothing on screen
+		// changes, so there is no message to send and no `Task` to carry it (PLAN §11a).
+		let pruning = Arc::clone(&cache);
+		std::thread::spawn(move || {
+			pruning.prune();
+		});
+
+		let (app, restoring) = Self::restored(settings, engine, cache, notice);
+		(app, Task::batch([restoring, watching]))
+	}
+
+	/// The app as the settings file left it, on the device and the cache there are.
+	fn restored(
+		settings: Settings,
+		engine: Option<Engine>,
+		cache: Arc<Cache>,
+		notice: String,
+	) -> (Self, Task<Message>) {
+		// Built by splitting rather than from a `Configuration`, because
+		// `with_configuration` does not return the `Split` handle and the fold needs one.
+		let (mut panes, files_pane) = pane_grid::State::new(Section::Files);
+		let (_tree_pane, tree_split) = panes
+			.split(Axis::Vertical, files_pane, Section::Tree)
+			.expect("splitting the only pane always succeeds");
+		panes.resize(tree_split, TREE_RATIO);
 
 		let mut app = Self {
 			decks: Decks::restored(&settings, engine),
@@ -668,15 +690,12 @@ impl Clecta {
 			window: settings.window,
 			drag: Drag::default(),
 			notice,
-			dirty: false,
+			saved: Settings::default(),
 			stale: false,
 			tree_stale: false,
 			// The zip between the file's two orderings is the file's own business (Q55).
 			queues: Queues::restored(settings.queues()),
-			// Opened here rather than lazily, for the same reason `Settings::load` is read
-			// before the window exists: it is one small file, once, and everything after it
-			// wants to know whether there is a cache to ask (PLAN §11a).
-			cache: Arc::new(Cache::open(&paths::data_dir().join(CACHE_FILE))),
+			cache,
 			known: Known::default(),
 			preparing: None,
 			modifiers: Modifiers::empty(),
@@ -689,14 +708,6 @@ impl Clecta {
 			collapse: Collapse::default(),
 		};
 
-		// Drop entries whose file is gone. The one job in the app that gets a bare thread
-		// rather than `off_thread`: nothing waits for the answer and nothing on screen
-		// changes, so there is no message to send and no `Task` to carry it (PLAN §11a).
-		let pruning = app.cache.clone();
-		std::thread::spawn(move || {
-			pruning.prune();
-		});
-
 		// Open where the last run left off, or on the home folder — so the first thing on
 		// screen is a real listing rather than an empty pane with a button in it. The
 		// folder is known to exist: `Settings` drops one that does not.
@@ -707,15 +718,31 @@ impl Clecta {
 		let task = Task::batch([
 			app.select_folder(settings.folder.unwrap_or_else(fsio::home)),
 			app.measure_queues(),
-			watching,
 		]);
 		// Restoring is not a change. Without this, every launch would write the file back
 		// two seconds later having altered nothing.
-		app.dirty = false;
+		app.saved = app.settings();
 		(app, task)
 	}
 
-	/// The state worth keeping, gathered for the one write at exit (PLAN §11).
+	/// Whether anything the settings file keeps has changed since it was last written (PLAN Q108).
+	///
+	/// Asked of what would be written, so no arm of `update` has to say that it changed something,
+	/// and none can forget to: a setting that `settings` gathers is a setting that is saved.
+	///
+	/// `ponytail:` it copies everything to compare it, once per update: 20 µs for a night's queues
+	/// and a hundred tracks corrected and cued, 0.6 ms for two thousand. The upgrade past that is the
+	/// one `Settings::tempos` names, a file of their own.
+	fn unsaved(&self) -> bool {
+		self.settings() != self.saved
+	}
+
+	fn save(&mut self) {
+		self.saved = self.settings();
+		self.saved.save();
+	}
+
+	/// The state worth keeping (PLAN §11).
 	fn settings(&self) -> Settings {
 		let mut settings = Settings {
 			folder: self.browser.folder.clone(),
@@ -762,13 +789,12 @@ impl Clecta {
 		};
 
 		// The autosave timer, which exists only while there is something to save: the
-		// subscription is rebuilt after every `update`, so clearing `dirty` in the save
-		// arm below ends it. That makes this a throttle rather than a true debounce — the
+		// subscription is rebuilt after every `update`, so the save itself ends it. That makes this a throttle rather than a true debounce — the
 		// file is written at most `SAVE_AFTER` after the *first* change of a burst, not
 		// after the last — which is the behaviour we want. A debounce would postpone the
 		// write for as long as a fader keeps moving; this one caps the exposure instead.
 		// Nothing ticks at rest.
-		let autosave = if self.dirty {
+		let autosave = if self.unsaved() {
 			time::every(SAVE_AFTER).map(|_| Message::SaveSettings)
 		} else {
 			Subscription::none()
@@ -886,14 +912,12 @@ impl Clecta {
 			Message::RateChanged(id, rate) => {
 				self.decks.rated(id, rate);
 				// Remembered across a quit, like the fader it sits under (PLAN §7c).
-				self.dirty = true;
 			}
 
 			Message::Synced(id) => {
 				let (own, other) = (self.tempo(id), self.tempo(id.other()));
 				let notice = self.decks.sync(id, own, other);
 				self.noted(notice);
-				self.dirty = true;
 			}
 
 			Message::Nudged(id, bend) => self.decks.nudged(id, bend),
@@ -907,7 +931,6 @@ impl Clecta {
 
 			Message::KeyLockToggled(id, on) => {
 				self.decks.locked(id, on);
-				self.dirty = true;
 			}
 
 			Message::LoadPressed(id) => {
@@ -1128,7 +1151,6 @@ impl Clecta {
 					self.overlay = None;
 					// A correction is a setting, so it is saved the way every other setting is —
 					// on the throttle, not immediately (PLAN §11).
-					self.dirty = true;
 				}
 			}
 
@@ -1152,7 +1174,6 @@ impl Clecta {
 				// were drawn, so dropping them *is* putting the detected numbers back.
 				let cleared = self.tempos.len();
 				self.tempos.clear();
-				self.dirty = true;
 				self.notice = format!("cleared {cleared} tempo corrections");
 			}
 
@@ -1277,8 +1298,7 @@ impl Clecta {
 				});
 			}
 
-			// Not persisted and deliberately not `dirty`, exactly like the files pane's own
-			// offset: where a queue is scrolled to is not a setting.
+			// Not kept, exactly like the files pane's own offset: where a queue is scrolled to is not a setting.
 			Message::QueueScrolled(id, offset) => self.queues.scrolled(id, offset),
 
 			Message::ScrollEdge(id, up, entering) => self.drag.edge(id, up, entering),
@@ -1309,8 +1329,7 @@ impl Clecta {
 				}
 			}
 
-			// Every arm below edits a queue, and every queue is persisted, so each ends in
-			// `queued` rather than repeating the `dirty` flag four times.
+			// Every arm below edits a queue, and may add a track nobody has measured.
 			Message::QueueAdd(id, prepend) => {
 				// Read from the *browser*, not from a payload on the message: the buttons were
 				// drawn from this same selection, so carrying the paths would be carrying a copy
@@ -1327,13 +1346,13 @@ impl Clecta {
 			Message::QueueRemove(id) => {
 				if self.queues.get(id).has_selection() {
 					self.queues.get_mut(id).take_selected();
-					return self.queued();
+					return self.measure_queues();
 				}
 			}
 
 			Message::QueueMove(id, up) => {
 				if self.queues.get_mut(id).shift_selected(up) {
-					return self.queued();
+					return self.measure_queues();
 				}
 			}
 
@@ -1352,28 +1371,24 @@ impl Clecta {
 				return self.edit(held.edit, Some(admission));
 			}
 
-			// The two switches, which are settings rather than edits: `dirty` alone, without
-			// the measuring `queued` also does — nothing was added, so there is nothing new to
-			// look up.
+			// The two switches, which are settings rather than edits: nothing was added, so there is
+			// nothing new to measure.
 			Message::QueueAutoLoad(id, on) => {
 				self.queues.get_mut(id).auto_load = on;
-				self.dirty = true;
 			}
 
 			Message::QueueAutoPlay(id, on) => {
 				self.queues.get_mut(id).auto_play = on;
-				self.dirty = true;
 			}
 
 			// The third of them, and the same kind of thing: it changes what happens at the end
 			// of a track, not what is in the queue.
 			Message::QueueHandover(id, handover) => {
 				self.queues.get_mut(id).handover = handover;
-				self.dirty = true;
 			}
 
-			// No `dirty`: where the pane is scrolled to is not something a restart should
-			// restore, and marking it would write `settings.json` every time a wheel turned.
+			// Not kept: where the pane is scrolled to is not something a restart should restore,
+			// and keeping it would write `settings.json` every time a wheel turned.
 			Message::Scrolled(viewport) => self.browser.scroll = viewport.absolute_offset().y,
 
 			Message::FolderToggled(path) => {
@@ -1387,17 +1402,14 @@ impl Clecta {
 
 			Message::FaderChanged(id, value) => {
 				self.decks.faded(id, value);
-				self.dirty = true;
 			}
 
 			Message::CrossfaderChanged(value) => {
 				self.decks.crossfaded(value);
-				self.dirty = true;
 			}
 
 			Message::CurveSelected(curve) => {
 				self.decks.curved(curve);
-				self.dirty = true;
 			}
 
 			Message::Resized(event) => {
@@ -1418,7 +1430,6 @@ impl Clecta {
 					self.window.1,
 					y - WINDOW_PADDING - ABOVE_DECKS - PANE_SPACING / 2.0,
 				);
-				self.dirty = true;
 			}
 
 			Message::ReconnectPressed => return self.reconnect(true),
@@ -1450,14 +1461,13 @@ impl Clecta {
 						// so it goes to disk now instead of in two seconds — quitting
 						// straight after navigating is exactly when the throttle loses it.
 						//
-						// Guarded by `dirty` for the same reason `boot` clears it: a refresh
-						// and the listing that opens the app both land here having changed
-						// nothing, and neither should rewrite the file. A listing that
+						// Only if something is unsaved: a refresh and the listing that opens the
+						// app both land here having changed nothing, and neither should rewrite
+						// the file. A listing that
 						// *failed* deliberately does not save: the folder is shown, so the
 						// throttle will still store it, but not as this run's last word.
-						if self.dirty {
-							self.settings().save();
-							self.dirty = false;
+						if self.unsaved() {
+							self.save();
 						}
 						return asking;
 					}
@@ -1477,20 +1487,9 @@ impl Clecta {
 				}
 			}
 
-			// Only a real change counts. Creating the window emits a resize event carrying
-			// the size it was just asked for, so marking this dirty unconditionally made
-			// every launch rewrite the file it had just read.
-			Message::WindowResized(size) => {
-				if self.window != (size.width, size.height) {
-					self.window = (size.width, size.height);
-					self.dirty = true;
-				}
-			}
+			Message::WindowResized(size) => self.window = (size.width, size.height),
 
-			Message::SaveSettings => {
-				self.settings().save();
-				self.dirty = false;
-			}
+			Message::SaveSettings => self.save(),
 
 			Message::FilesHovered(hovering) => self.drag.files_hovered(hovering),
 
@@ -1599,7 +1598,7 @@ impl Clecta {
 			}
 
 			Message::CloseRequested => {
-				self.settings().save();
+				self.save();
 				// Unconditional, and it has to be: `exit_on_close_request(false)` means
 				// nothing else will close the window.
 				return iced::exit();
@@ -1645,7 +1644,6 @@ impl Clecta {
 					if points.iter().all(Option::is_none) {
 						self.cue_points.remove(&track.path);
 					}
-					self.dirty = true;
 					self.notice = format!("{}: cue point {} cleared", id.label(), pad + 1);
 				}
 			}
@@ -1808,7 +1806,7 @@ impl Clecta {
 					id.label(),
 					skipped.join(", ")
 				);
-				return self.queued();
+				return self.measure_queues();
 			};
 			let name = fsio::name_of(&next.path);
 			// Only if the file actually arrived. A load that failed leaves the *previous* track
@@ -1826,7 +1824,7 @@ impl Clecta {
 				skipped.join(", ")
 			);
 		}
-		let loading = Task::batch([self.queued(), loading]);
+		let loading = Task::batch([self.measure_queues(), loading]);
 
 		// The other half of the handover setting (PLAN §7b): silently 0:00 for a track nobody
 		// has scanned — the folder scan is what makes this exact, and until then the app plays
@@ -1909,7 +1907,7 @@ impl Clecta {
 		}
 
 		if took || queued {
-			Task::batch([loading, self.queued()])
+			Task::batch([loading, self.measure_queues()])
 		} else {
 			loading
 		}
@@ -2036,7 +2034,11 @@ impl Clecta {
 				},
 			);
 		}
-		if changed { self.queued() } else { Task::none() }
+		if changed {
+			self.measure_queues()
+		} else {
+			Task::none()
+		}
 	}
 
 	/// A player's track out, leaving it empty.
@@ -2105,14 +2107,6 @@ impl Clecta {
 	/// Which of the three a press is, from whatever is being held right now (PLAN §9a).
 	fn click_kind(&self) -> Click {
 		Click::of(self.modifiers.command(), self.modifiers.shift())
-	}
-
-	/// A queue changed: the settings file is out of date, and something in it may not have
-	/// been measured yet. One place, so the editing arms, `advance` and a drop cannot each
-	/// remember half of it.
-	fn queued(&mut self) -> Task<Message> {
-		self.dirty = true;
-		self.measure_queues()
 	}
 
 	/// Look up the length of every queued track nobody has measured yet (PLAN §7a).
@@ -2214,7 +2208,6 @@ impl Clecta {
 			return;
 		};
 		self.cue_points.entry(path).or_default()[pad] = Some(at);
-		self.dirty = true;
 		self.notice = format!(
 			"{}: cue point {} set — right-click it to clear it",
 			id.label(),
@@ -2269,9 +2262,6 @@ impl Clecta {
 		// new listing scrolled to wherever the old one was left. A *refresh* deliberately
 		// does neither (PLAN §9).
 		self.browser.scroll = 0.0;
-		// Set here rather than at the two call sites, so a third one cannot forget. `boot`
-		// clears it again, because restoring the last folder is not a change.
-		self.dirty = true;
 
 		let mut tasks = vec![
 			operation::scroll_to(ui::browser::scroll_id(), AbsoluteOffset { x: 0.0, y: 0.0 }),
@@ -3068,6 +3058,112 @@ fn scan_file(path: PathBuf, cache: Arc<Cache>) -> Task<Message> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::audio::tests::{drained, wav};
+	use crate::settings::tests::edited;
+
+	/// The app as a settings file left it, with no cache.
+	fn restored(settings: Settings, engine: Option<Engine>) -> Clecta {
+		let cache = Arc::new(Cache::open(Path::new("/no/such/folder/cache.redb")));
+		Clecta::restored(settings, engine, cache, String::new()).0
+	}
+
+	#[test]
+	fn a_handover_skips_what_will_not_load_and_plays_what_does() {
+		// Arrange: Cue 1 with a file that is no audio before one that is, and one more after.
+		const RATE: u32 = 8_000;
+		let file = |name: &str, bytes: &[u8]| {
+			let path = std::env::temp_dir().join(name);
+			std::fs::write(&path, bytes).expect("writing the fixture");
+			path
+		};
+		let broken = file("clecta-handover-broken.mp3", b"x");
+		let good = file("clecta-handover-good.wav", &wav(&[0; 8_000], RATE));
+		let (engine, _, stop) = drained(RATE);
+		let settings = Settings {
+			folder: Some(std::env::temp_dir()),
+			cues: [vec![broken.clone(), good.clone(), broken.clone()], vec![]],
+			auto_play: [true; 3],
+			..Settings::default()
+		};
+		let mut app = restored(settings, Some(engine));
+
+		// Act / Assert: the good one, playing, and the notice naming the one skipped.
+		let _ = app.advance(DeckId::One);
+		assert_eq!(app.decks[DeckId::One].title(), "clecta-handover-good.wav");
+		assert!(app.decks[DeckId::One].is_playing());
+		assert!(app.notice.contains("skipped clecta-handover-broken.mp3"));
+
+		// With only a broken one left, the deck keeps the track it had, and does not play it again.
+		let _ = app.decks.moved(DeckId::One, deck::Event::Stop);
+		let _ = app.advance(DeckId::One);
+		assert_eq!(app.decks[DeckId::One].title(), "clecta-handover-good.wav");
+		assert!(!app.decks[DeckId::One].is_playing());
+		assert!(app.notice.contains("nothing queued would load"));
+		assert!(app.queues.get(QueueId::Cue(DeckId::One)).is_empty());
+
+		drop(stop());
+		let _ = std::fs::remove_file(&good);
+		let _ = std::fs::remove_file(&broken);
+	}
+
+	#[test]
+	fn everything_the_settings_file_says_is_put_back_and_kept() {
+		// Arrange: a file with nothing at its default. Checked and not trusted, or a field added to
+		// `Settings` and forgotten here would be forgotten in silence by the app too.
+		let left = edited();
+		let fields = |settings: &Settings| serde_json::to_value(settings).expect("they encode");
+		let default = fields(&Settings::default());
+		for (field, value) in fields(&left).as_object().expect("an object") {
+			assert_ne!(*value, default[field], "{field} is at its default");
+		}
+
+		// Act
+		let app = restored(left.clone(), None);
+
+		// Assert
+		assert_eq!(app.settings(), left);
+		assert!(!app.unsaved(), "restoring is not a change");
+	}
+
+	#[test]
+	fn a_change_to_what_is_kept_is_unsaved_and_no_other_is() {
+		// Arrange
+		let window = Settings::default().window;
+		let mut app = restored(edited(), None);
+		let mut unsaved_after = |message: Message| {
+			app.saved = app.settings();
+			let _ = app.update(message);
+			app.unsaved()
+		};
+
+		// Act / Assert
+		for message in [
+			Message::RateChanged(DeckId::One, 1.1),
+			Message::KeyLockToggled(DeckId::Two, true),
+			Message::FaderChanged(DeckId::Two, 0.1),
+			Message::CrossfaderChanged(0.9),
+			Message::CurveSelected(Curve::Power),
+			Message::QueueAutoLoad(QueueId::Shared, false),
+			Message::QueueAutoPlay(QueueId::Shared, true),
+			Message::QueueHandover(QueueId::Shared, Handover::Trimmed),
+			Message::ClearCorrectionsConfirmed,
+			Message::FolderSelected(PathBuf::from("/music")),
+			Message::WindowResized(window.into()),
+			Message::DecksDragged(400.0),
+		] {
+			assert!(unsaved_after(message.clone()), "{message:?}");
+		}
+		for message in [
+			Message::Tick,
+			Message::Sweep,
+			// What creating the window reports: the size it was asked for.
+			Message::WindowResized(window.into()),
+			Message::CrossfaderChanged(0.9),
+			Message::HiddenToggled(true),
+		] {
+			assert!(!unsaved_after(message.clone()), "{message:?}");
+		}
+	}
 
 	#[test]
 	fn a_drag_stores_the_height_the_pointer_asked_for() {

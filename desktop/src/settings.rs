@@ -330,7 +330,7 @@ impl Settings {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
 	use super::*;
 
 	/// A real file with a media extension. `sanitized` drops a queued path that is not one,
@@ -343,7 +343,7 @@ mod tests {
 
 	/// Settings with nothing left at its default, so a round trip that drops a field is
 	/// visible.
-	fn edited() -> Settings {
+	pub(crate) fn edited() -> Settings {
 		Settings {
 			curve: Curve::Linear,
 			faders: [0.25, 0.75],

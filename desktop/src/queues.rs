@@ -15,8 +15,8 @@
 //! thing described three times, and `update` was indexing all of them by `QueueId::index()` on
 //! every queue arm.
 //!
-//! Pure, like the module under it: no iced, no filesystem. The app still owns the `Task`s, the
-//! dirty flag and the drag; what moved here is everything that is only about the queues.
+//! Pure, like the module under it: no iced, no filesystem. The app still owns the `Task`s
+//! and the drag; what moved here is everything that is only about the queues.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
