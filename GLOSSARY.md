@@ -183,8 +183,8 @@ Where a bar starts: the first beat of four, as the scan guesses it from where th
 accents. Every bar line is a downbeat plus whole bars at the tempo.
 
 **Grid**:
-The beats and bars drawn over a rhythm — the downbeat, stepped by the tempo, corrected
-where there is a correction.
+A track's beats and bars — the downbeat, stepped by the tempo, corrected where there is a
+correction. The rhythm band draws it, and Sync, the cue points and the loops land on it.
 
 **Key**:
 A track's musical key — a root, major or minor — as the scan detects it. Printed with

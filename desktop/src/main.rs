@@ -14,6 +14,7 @@ mod deck;
 mod drag; // a drag, start to release: what it carries, where it lands, the one indicator
 mod focus; // which list ⌘A and Escape are talking to
 mod fsio;
+mod grid; // a track's beats: how long one is, the nearest, and in step with another's
 mod known; // what this run has learned about files, and the door answers arrive through
 mod measure; // a file's numbers: from the store when it has them, from the file when not
 mod mixer;

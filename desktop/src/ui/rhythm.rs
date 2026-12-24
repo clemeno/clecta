@@ -26,10 +26,10 @@ use iced::advanced::widget::{Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell};
 use iced::{Element, Event, Length, Rectangle, Size, Theme, mouse, window};
 
-use crate::stretch::Shared;
-
 use crate::deck::{DeckId, Loop};
+use crate::grid::Grid;
 use crate::settings::CuePoints;
+use crate::stretch::Shared;
 use crate::ui::player_theme;
 use crate::ui::waveform::{LOOP_TINT, POINT};
 use crate::waveform::RHYTHM_STEP;
@@ -72,14 +72,6 @@ const LOOP: f32 = 3.0 * PLAYHEAD;
 /// line runs the lane's full height; a beat is marked at the edges only, so the loudness it
 /// sits on stays readable between the two halves of the mark.
 const TICK: f32 = 0.22;
-
-/// A track's beat grid, as the band needs it: how fast, and where a bar starts.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Grid {
-	/// After any correction (PLAN §14d), so the grid agrees with the number the panel shows.
-	pub bpm: f32,
-	pub downbeat: Duration,
-}
 
 /// One player's lane: what to draw, and where the playhead is in it.
 #[derive(Debug, Clone, Copy)]
@@ -400,7 +392,7 @@ where
 
 			let reach = WINDOW * rate;
 			let grid: Vec<(f32, bool)> = lane.grid.map_or_else(Vec::new, |grid| {
-				beats(grid, position - reach, position + reach)
+				grid.beats(position - reach, position + reach)
 					.into_iter()
 					.map(|(time, bar)| (place(time) as f32, bar))
 					.collect()
@@ -548,46 +540,6 @@ fn visible(from: f32, to: f32, width: f32) -> Option<(f32, f32)> {
 	(to > from).then_some((from, to - from))
 }
 
-/// Every beat of a grid between two moments of the file, as `(time, is the first of a bar)`.
-///
-/// Counted from the downbeat in both directions, so the beats before it — the first bar of a
-/// track often starts a beat or three in — are on the grid too, and a bar is every fourth one
-/// either way. Nothing before the file's start: there is no music there to mark.
-fn beats(grid: Grid, from: f64, to: f64) -> Vec<(f64, bool)> {
-	let period = 60.0 / f64::from(grid.bpm);
-	if !(period.is_finite() && period > 0.0) {
-		return Vec::new();
-	}
-	let downbeat = grid.downbeat.as_secs_f64();
-	let first = ((from - downbeat) / period).ceil() as i64;
-	let last = ((to - downbeat) / period).floor() as i64;
-	(first..=last)
-		.map(|beat| (downbeat + beat as f64 * period, beat.rem_euclid(4) == 0))
-		.filter(|(time, _)| *time >= 0.0)
-		.collect()
-}
-
-/// Where a playhead at `at` goes so its beats fall on another track's, whose playhead is at
-/// `other_at` (Q94): the place nearest `at` that is as far through its beat as the other is
-/// through its own. So never more than half a beat away, and never before the file's start —
-/// a beat later instead. Each track's place is in its own file's time, and a beat is a beat at
-/// any rate, so the rates do not come into it.
-///
-/// `None` for a grid with no period to count in, which the caller takes as "do not seek".
-pub fn aligned(grid: Grid, at: Duration, other: Grid, other_at: Duration) -> Option<Duration> {
-	let period =
-		|grid: Grid| Some(60.0 / f64::from(grid.bpm)).filter(|p| p.is_finite() && *p > 0.0);
-	let beat = |grid: Grid, at: Duration, period: f64| {
-		(at.as_secs_f64() - grid.downbeat.as_secs_f64()) / period
-	};
-	let (own, theirs) = (period(grid)?, period(other)?);
-
-	let wanted = beat(other, other_at, theirs).rem_euclid(1.0);
-	let beats = (beat(grid, at, own) - wanted).round() + wanted;
-	let to = grid.downbeat.as_secs_f64() + beats * own;
-	Duration::try_from_secs_f64(if to < 0.0 { to + own } else { to }).ok()
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -624,33 +576,6 @@ mod tests {
 		assert_eq!(visible(-50.0, 900.0, 800.0), Some((0.0, 800.0)));
 		assert_eq!(visible(-90.0, -10.0, 800.0), None);
 		assert_eq!(visible(810.0, 900.0, 800.0), None);
-	}
-
-	#[test]
-	fn every_fourth_beat_from_the_downbeat_starts_a_bar_both_ways() {
-		// Arrange: 120 BPM, a beat every half second, the first bar starting 1.25 s in.
-		let grid = Grid {
-			bpm: 120.0,
-			downbeat: Duration::from_millis(1250),
-		};
-
-		// Act: from the top of the file to 3.3 s.
-		let found = beats(grid, -1.0, 3.3);
-
-		// Assert: the beats before the downbeat are there and belong to the bar before it, and
-		// nothing is placed before the file starts.
-		assert_eq!(
-			found,
-			[
-				(0.25, false),
-				(0.75, false),
-				(1.25, true),
-				(1.75, false),
-				(2.25, false),
-				(2.75, false),
-				(3.25, true),
-			]
-		);
 	}
 
 	#[test]
@@ -792,82 +717,5 @@ mod tests {
 		// rate the lane is drawn at rather than not at all.
 		assert_eq!(dragged(0.5, 400.0, width, 1.0), 0.0, "the start");
 		assert!(dragged(30.0, -200.0, width, 0.0) > 30.0, "the pause end");
-	}
-
-	#[test]
-	fn sync_lands_on_the_other_tracks_beat_within_half_a_beat() {
-		// Arrange: a 120 against a 128 with its first bar 200 ms in — two different periods and
-		// two different grids, which is the case Sync. meets.
-		let own = Grid {
-			bpm: 120.0,
-			downbeat: Duration::ZERO,
-		};
-		let other = Grid {
-			bpm: 128.0,
-			downbeat: Duration::from_millis(200),
-		};
-		let phase = |grid: Grid, at: Duration| {
-			((at.as_secs_f64() - grid.downbeat.as_secs_f64()) * f64::from(grid.bpm) / 60.0)
-				.rem_euclid(1.0)
-		};
-
-		for (at, other_at) in [(10.1, 30.0), (10.4, 30.0), (61.9, 5.3), (0.05, 28.746_875)] {
-			let (at, other_at) = (
-				Duration::from_secs_f64(at),
-				Duration::from_secs_f64(other_at),
-			);
-
-			// Act
-			let to = aligned(own, at, other, other_at).expect("both grids have a tempo");
-
-			// Assert: as far through its beat as the other is through its own, and the nearest
-			// such place — half a beat at 120 is 250 ms. (0.05, 28.75) wants a place 50 ms
-			// *before* the file's start, so it lands a beat later instead, still in phase.
-			let slip = (phase(own, to) - phase(other, other_at)).abs();
-			assert!(
-				slip.min(1.0 - slip) < 1e-6,
-				"{to:?} is {slip} of a beat out"
-			);
-			if at.as_secs_f64() > 0.25 {
-				assert!(
-					(to.as_secs_f64() - at.as_secs_f64()).abs() <= 0.25,
-					"{at:?} → {to:?}"
-				);
-			} else {
-				assert!(
-					(to.as_secs_f64() - 0.45).abs() < 1e-6,
-					"a beat after -50 ms: {to:?}"
-				);
-			}
-		}
-
-		// Already in phase, it stays exactly where it is — a Sync. pressed twice does not move.
-		let at = Duration::from_millis(10_300);
-		let again = aligned(own, at, own, Duration::from_millis(50_300)).expect("a tempo");
-		assert!(
-			(again.as_secs_f64() - at.as_secs_f64()).abs() < 1e-9,
-			"{again:?}"
-		);
-
-		// And a grid with no period to count in asks for no seek rather than a NaN one, which
-		// `Duration` would panic on.
-		let broken = Grid {
-			bpm: f32::NAN,
-			..own
-		};
-		assert_eq!(aligned(broken, at, other, at), None);
-		assert_eq!(aligned(own, at, Grid { bpm: 0.0, ..other }, at), None);
-	}
-
-	#[test]
-	fn a_grid_with_no_tempo_marks_nothing() {
-		// Arrange / Act / Assert: a period that is not a number must not become a loop over it.
-		for bpm in [0.0, -120.0, f32::NAN] {
-			let grid = Grid {
-				bpm,
-				downbeat: Duration::ZERO,
-			};
-			assert!(beats(grid, 0.0, 10.0).is_empty(), "{bpm} BPM");
-		}
 	}
 }

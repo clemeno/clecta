@@ -32,6 +32,7 @@ use crate::cache::{self, Cache, Ready};
 use crate::deck::{self, Deck, DeckId, Loop};
 use crate::drag::{Carried, Drag, DropTarget, Zone};
 use crate::focus::Focus;
+use crate::grid::{self, Grid};
 use crate::known::{Facts, Known};
 use crate::measure;
 use crate::mixer::{self, Curve};
@@ -2375,7 +2376,7 @@ impl Clecta {
 		// have to be from the same instant, and the tick's can be 50 ms old.
 		let to = match (&self.engine, self.grid(id), self.grid(other)) {
 			(Some(engine), Some(own), Some(theirs)) => {
-				ui::rhythm::aligned(own, engine.position(id), theirs, engine.position(other))
+				own.aligned(engine.position(id), theirs, engine.position(other))
 			}
 			_ => None,
 		};
@@ -2388,7 +2389,7 @@ impl Clecta {
 
 	/// How long a beat of the loaded track is, and `None` with no tempo to say (Q101).
 	fn beat(&self, id: DeckId) -> Option<Duration> {
-		Duration::try_from_secs_f64(60.0 / f64::from(self.tempo(id)?)).ok()
+		grid::beat(self.tempo(id)?)
 	}
 
 	/// Where a cue point or a loop put down now goes (Q100): on the nearest beat while the track
@@ -2402,9 +2403,7 @@ impl Clecta {
 			.as_ref()
 			.map_or(deck.position, |engine| engine.position(id));
 		match self.grid(id) {
-			Some(grid) if deck.is_playing() => {
-				ui::rhythm::aligned(grid, at, grid, grid.downbeat).unwrap_or(at)
-			}
+			Some(grid) if deck.is_playing() => grid.nearest(at),
 			_ => at,
 		}
 	}
@@ -2863,8 +2862,8 @@ impl Clecta {
 
 	/// Where the loaded track's beats fall: the band draws them (PLAN §14f), and Sync. lines
 	/// them up (Q94). The corrected tempo, so halving one by hand halves both.
-	fn grid(&self, id: DeckId) -> Option<ui::rhythm::Grid> {
-		Some(ui::rhythm::Grid {
+	fn grid(&self, id: DeckId) -> Option<Grid> {
+		Some(Grid {
 			bpm: self.tempo(id)?,
 			downbeat: self.decks[id.index()].rhythm.downbeat?,
 		})
