@@ -61,7 +61,7 @@ pub fn view(
 	// user learns the layout from the empty state.
 	let transport_button = |label: &'static str, event: deck::Event, enabled: bool| {
 		button(text(label).size(18))
-			.padding([4, 14])
+			.padding([4, 10])
 			.on_press_maybe(enabled.then_some(Message::Transport(id, event)))
 	};
 
@@ -144,11 +144,11 @@ pub fn view(
 				transport_button("⏸", deck::Event::Pause, deck.is_playing()),
 				transport_button("⏹", deck::Event::Stop, loaded),
 				button(text("Load…").size(13))
-					.padding([6, 12])
+					.padding([6, 8])
 					.on_press(Message::LoadPressed(id)),
 				// Dead when there is nothing to take out, like every control in this panel.
 				button(text("Unload").size(13))
-					.padding([6, 12])
+					.padding([6, 8])
 					.on_press_maybe(loaded.then_some(Message::UnloadPressed(id))),
 				Space::new().width(Fill),
 				loop_buttons(id, deck, loaded && tempo.is_some()),
@@ -217,9 +217,9 @@ fn point(id: DeckId, pad: usize, at: Option<u32>, loaded: bool) -> Element<'stat
 		.into()
 }
 
-/// The loop's switch and the two buttons that halve and double it (Q101). Dead on a track with no
-/// tempo, which has no beats to count one in — but never while going round, or there would be no
-/// way out.
+/// The loop's switch, between the two buttons that move it by a beat (Q102), and the two that halve
+/// and double it (Q101). Dead on a track with no tempo, which has no beats to count one in — but
+/// never while going round, or there would be no way out. There is nothing to move until then.
 fn loop_buttons(id: DeckId, deck: &Deck, countable: bool) -> Element<'static, Message> {
 	let beats = deck.loop_beats;
 	let live = countable || deck.looping.is_some();
@@ -232,7 +232,15 @@ fn loop_buttons(id: DeckId, deck: &Deck, countable: bool) -> Element<'static, Me
 					.then_some(Message::LoopSized(id, beats)),
 			)
 	};
+	let moved = |label: &'static str, later: bool| {
+		let to = deck.looping.and_then(|looping| looping.moved(later));
+		button(text(label).size(11))
+			.padding([2, 5])
+			.style(button::text)
+			.on_press_maybe(to.map(|_| Message::LoopMoved(id, later)))
+	};
 	row![
+		moved("◄", false),
 		button(text(format!("Loop {beats}")).size(13))
 			.padding([6, 10])
 			.style(if deck.looping.is_some() {
@@ -241,6 +249,7 @@ fn loop_buttons(id: DeckId, deck: &Deck, countable: bool) -> Element<'static, Me
 				button::secondary
 			})
 			.on_press_maybe(live.then_some(Message::LoopPressed(id))),
+		moved("►", true),
 		sized("/2", beats / 2),
 		sized("×2", beats * 2),
 	]

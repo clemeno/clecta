@@ -139,6 +139,16 @@ impl Loop {
 		(self.start..self.end()).contains(&at)
 	}
 
+	/// The same loop a beat later, or a beat earlier (Q102). `None` before the track's start.
+	pub fn moved(self, later: bool) -> Option<Self> {
+		let start = if later {
+			self.start + self.beat
+		} else {
+			self.start.checked_sub(self.beat)?
+		};
+		Some(Self { start, ..self })
+	}
+
 	/// The place in the loop that is a whole number of rounds from `at`: the same beat, and the
 	/// same place in it.
 	pub fn around(self, at: Duration) -> Duration {
@@ -794,6 +804,21 @@ mod tests {
 		assert!(past.is_some_and(|notice| notice.contains("16 beats")));
 		assert_eq!(player.looping, Some(Loop { beats: 8, ..BAR }));
 		assert_eq!(player.loop_beats, 8);
+	}
+
+	#[test]
+	fn a_loop_moves_by_a_beat_either_way_and_not_before_the_start() {
+		// Arrange / Act / Assert
+		let start = |looping: Option<Loop>| looping.map(|looping| looping.start.as_millis());
+		assert_eq!(start(BAR.moved(true)), Some(10_500));
+		assert_eq!(start(BAR.moved(false)), Some(9_500));
+		assert_eq!(BAR.moved(true).and_then(|on| on.moved(false)), Some(BAR));
+
+		let first = Loop {
+			start: Duration::from_millis(300),
+			..BAR
+		};
+		assert_eq!(first.moved(false), None, "0.2 s before the track");
 	}
 
 	#[test]

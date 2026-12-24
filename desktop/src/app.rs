@@ -356,6 +356,8 @@ pub enum Message {
 	LoopPressed(DeckId),
 	/// …made this many beats long, the one it is in included.
 	LoopSized(DeckId, u32),
+	/// …and moved by one beat (Q102): later, or earlier.
+	LoopMoved(DeckId, bool),
 	/// Work out the waveform, the length and the music's edges for every media file in the
 	/// shown folder and everything under it (PLAN §11b).
 	ScanFolderPressed,
@@ -1729,6 +1731,14 @@ impl Clecta {
 						self.noted(notice);
 					}
 					None => deck.loop_beats = beats,
+				}
+			}
+
+			Message::LoopMoved(id, later) => {
+				let deck = &mut self.decks[id.index()];
+				if let Some(looping) = deck.looping.and_then(|looping| looping.moved(later)) {
+					let notice = deck.go_round(id, looping, &self.engine);
+					self.noted(notice);
 				}
 			}
 

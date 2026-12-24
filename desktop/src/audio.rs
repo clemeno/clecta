@@ -286,12 +286,14 @@ impl Engine {
 
 	/// Go round a loop (Q101): its audio is decoded on a thread of its own, as a scratch's is, and
 	/// the player joins it once that lands. As much of it as the longest loop from there, so that
-	/// one made shorter mid-round still has the audio to play out of.
+	/// one made shorter mid-round still has the audio to play out of, and as far as the decoder has
+	/// got, for one moved back to be let out into (Q102).
 	pub fn go_round(&self, id: DeckId, path: &Path, looping: Loop) {
 		let shared = Arc::clone(&self.shared[id.index()]);
 		let turn = shared.go_round(looping.start, looping.end());
 		let from = looping.start.saturating_sub(ROUND_LEAD);
-		let length = looping.beat * Loop::LONGEST + ROUND_SPARE;
+		let ahead = shared.decoded().saturating_sub(looping.start);
+		let length = ahead.max(looping.beat * Loop::LONGEST) + ROUND_SPARE;
 		let path = path.to_path_buf();
 		std::thread::spawn(move || match groove(&path, from, length) {
 			Ok(round) => shared.offer_round(turn, round),
@@ -1416,7 +1418,7 @@ pub(crate) mod tests {
 		};
 		engine.go_round(DeckId::One, &path, looping);
 		// The drain runs far faster than a device, so the audio is waited for before playing.
-		while !engine.shared[DeckId::One.index()].has_round() {
+		while engine.shared[DeckId::One.index()].round_end().is_none() {
 			std::thread::yield_now();
 		}
 
@@ -1427,12 +1429,35 @@ pub(crate) mod tests {
 		engine.go_straight(DeckId::One);
 		after(2.0);
 		let gone = engine.position(DeckId::One);
+
+		// And a loop far behind the decoder, by more than the 32 beats of the longest one.
+		engine.pause(DeckId::One);
+		engine
+			.seek(DeckId::One, Duration::from_secs(6), &path)
+			.expect("a WAV seeks");
+		let far = Loop {
+			start: Duration::from_secs(1),
+			beat: Duration::from_millis(50),
+			beats: 2,
+		};
+		engine.go_round(DeckId::One, &path, far);
+		let reaches = loop {
+			if let Some(end) = engine.shared[DeckId::One.index()].round_end() {
+				break end;
+			}
+			std::thread::yield_now();
+		};
 		stop();
 		let _ = std::fs::remove_file(&path);
 
 		// Assert: still between the two ends after five seconds, and past them after two more.
 		assert!(looping.contains(held), "{held:?} is out of the loop");
 		assert!(gone > looping.end(), "{gone:?} is still in the loop");
+		// Nothing missing between that loop and the decoder, or letting go would skip it.
+		assert!(
+			reaches >= Duration::from_secs(6),
+			"audio up to {reaches:?} only"
+		);
 	}
 
 	/// An engine nobody but the test listens to, at `rate` Hz stereo, with a thread draining its

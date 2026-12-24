@@ -127,6 +127,9 @@ pub struct Shared {
 	/// The latest groove, and the load it was decoded for. The audio thread only ever
 	/// `try_lock`s it, so a GUI thread mid-offer costs it a frame of waiting, never a block.
 	groove: Mutex<Option<(u32, Arc<Groove>)>>,
+	/// How far the decoder has got, in interleaved samples: where a loop is let out into, however
+	/// far back it has been moved since (Q102).
+	decoded: AtomicU64,
 	/// The loop's two ends (Q101), in interleaved samples of the file.
 	loop_start: AtomicU64,
 	loop_end: AtomicU64,
@@ -150,6 +153,7 @@ impl Default for Shared {
 			moved: AtomicU64::new(0.0_f64.to_bits()),
 			loads: AtomicU32::new(0),
 			groove: Mutex::new(None),
+			decoded: AtomicU64::new(0),
 			loop_start: AtomicU64::new(0),
 			loop_end: AtomicU64::new(NO_LOOP),
 			loops: AtomicU32::new(0),
@@ -189,11 +193,20 @@ impl Shared {
 
 	/// The playhead, in the file's own seconds.
 	pub fn position(&self) -> Duration {
+		self.time(self.position.load(Ordering::Relaxed))
+	}
+
+	/// How far into the file the decoder has got.
+	pub fn decoded(&self) -> Duration {
+		self.time(self.decoded.load(Ordering::Relaxed))
+	}
+
+	/// A count of interleaved samples as a place in the file.
+	fn time(&self, samples: u64) -> Duration {
 		let per_second = self.per_second.load(Ordering::Relaxed);
 		if per_second == 0 {
 			return Duration::ZERO;
 		}
-		let samples = self.position.load(Ordering::Relaxed);
 		Duration::from_secs_f64(samples as f64 / f64::from(per_second))
 	}
 
@@ -206,6 +219,7 @@ impl Shared {
 		self.channels
 			.store(u32::from(channels).max(1), Ordering::Relaxed);
 		self.position.store(0, Ordering::Relaxed);
+		self.decoded.store(0, Ordering::Relaxed);
 		self.go_straight();
 		self.hand.store(false, Ordering::Relaxed);
 		self.loads.fetch_add(1, Ordering::Relaxed);
@@ -288,10 +302,12 @@ impl Shared {
 		self.round.try_lock().ok()?.clone()
 	}
 
-	/// Whether a loop's audio has landed, for a test to wait on.
+	/// How far into the file a loop's audio reaches, once it has landed, for a test to wait on.
 	#[cfg(test)]
-	pub fn has_round(&self) -> bool {
-		self.round().is_some()
+	pub fn round_end(&self) -> Option<Duration> {
+		let round = self.round()?;
+		let channels = u64::from(self.channels.load(Ordering::Relaxed));
+		Some(self.time(round.start * channels + round.samples.len() as u64))
 	}
 
 	/// A place in the file as a count of interleaved samples, on a whole frame.
@@ -337,6 +353,8 @@ pub struct Stretched<S> {
 	fed: u64,
 	read: u64,
 	round: Option<Arc<Groove>>,
+	/// The last time round: where it landed, and how far back that was.
+	turned: (u64, u64),
 	/// Interleaved samples per frame, fixed at load like the rate is (see `audio::scan`'s
 	/// note on spans).
 	channels: usize,
@@ -394,6 +412,7 @@ impl<S: Source> Stretched<S> {
 			fed: 0,
 			read: 0,
 			round: None,
+			turned: (0, 0),
 			channels,
 			pending: 0,
 			mode: Mode::Through,
@@ -503,8 +522,11 @@ impl<S: Source> Stretched<S> {
 		let start = self.shared.loop_start.load(Ordering::Relaxed);
 		let length = end.saturating_sub(start).max(1);
 		if self.fed >= end && round.is_some() {
-			// The remainder, not the start: audio that arrived late joins the loop in time.
-			self.fed = start + self.fed.saturating_sub(start) % length;
+			// The remainder, not the start: audio that arrived late joins the loop in time, and so
+			// does a player whose loop was moved back from under it (Q102).
+			let from = self.fed;
+			self.fed = start + from.saturating_sub(start) % length;
+			self.turned = (self.fed, from - self.fed);
 			self.round.clone_from(&round);
 		}
 
@@ -547,15 +569,16 @@ impl<S: Source> Stretched<S> {
 	}
 
 	/// Tell `Shared` where the playhead is: `ahead` samples before the next one to be read, which
-	/// just after a jump back is still before the loop's end.
+	/// just after a jump back is still before the jump. Told from the jump and not from the loop's
+	/// start, which is ahead of the playhead when the loop has been moved there (Q102).
 	fn publish(&self, ahead: u64) {
 		let mut at = self.fed.saturating_sub(ahead);
-		let start = self.shared.loop_start.load(Ordering::Relaxed);
-		let end = self.shared.loop_end.load(Ordering::Relaxed);
-		if self.round.is_some() && at < start && end != NO_LOOP {
-			at += end.saturating_sub(start);
+		let (landed, back) = self.turned;
+		if at < landed {
+			at += back;
 		}
 		self.shared.position.store(at, Ordering::Relaxed);
+		self.shared.decoded.store(self.read, Ordering::Relaxed);
 	}
 
 	fn flush(&mut self) {
@@ -863,6 +886,7 @@ impl<S: Source> Source for Stretched<S> {
 		self.fed = self.shared.samples(position);
 		self.read = self.fed;
 		self.round = None;
+		self.turned = (0, 0);
 		self.publish(0);
 		self.align();
 		// A seek under the hand (Q98) is the app putting the decoder where the hand left the
@@ -1173,6 +1197,49 @@ mod tests {
 				}
 			}
 			assert!((5..=7).contains(&turns), "locked {locked}: {turns} rounds");
+		}
+	}
+
+	#[test]
+	fn a_loop_moved_ahead_is_played_into_and_one_moved_back_is_joined_in_time() {
+		for locked in [false, true] {
+			// Arrange: at 150%, once round the loop, so that what plays comes from memory.
+			let (ramp, shared, mut wrapped) = looping();
+			shared.set_rate(1.5);
+			shared.set_lock(locked);
+			pull(&mut wrapped, 1.2);
+			let mut move_to = |start: u64, end: u64| {
+				let turn =
+					shared.go_round(Duration::from_millis(start), Duration::from_millis(end));
+				shared.offer_round(turn, round(&ramp));
+				let was = shared.position().as_secs_f64();
+				let mut places = vec![was];
+				for _ in 0..100 {
+					pull(&mut wrapped, 0.01);
+					places.push(shared.position().as_secs_f64());
+				}
+				places
+			};
+
+			// Act: half a second on, out from under the playhead, and then all the way back.
+			let ahead = move_to(1_500, 2_000);
+			let back = move_to(1_000, 1_500);
+
+			// Assert: it plays on to the new loop, no step of the playhead longer than a block...
+			assert!(ahead[0] < 1.5, "locked {locked}: it began at {}", ahead[0]);
+			for step in ahead.windows(2) {
+				let step = step[1] - step[0];
+				assert!(step < 0.05, "locked {locked}: a leap of {step} s ahead");
+			}
+			let last = ahead[100];
+			assert!((1.5..2.0).contains(&last), "locked {locked}: {last} s");
+
+			// ...and one behind it is joined within a block, a whole loop back from where it was.
+			let joined = back.iter().position(|at| *at < 1.5).expect("joined");
+			assert!(joined <= 5, "locked {locked}: {joined} steps to join");
+			let expected = 1.0 + (last + joined as f64 * 0.015 - 1.0) % 0.5;
+			let out = (back[joined] - expected).abs();
+			assert!(out < 0.05, "locked {locked}: joined {out} s out of time");
 		}
 	}
 

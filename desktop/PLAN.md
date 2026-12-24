@@ -1077,7 +1077,8 @@ They live in `settings.json`, by path and in milliseconds, for the reason a corr
 the track is missing**, because the usual reason is a drive that is not plugged in today.
 
 **A loop is a number of beats** (Q101): `Loop 4` starts one at the nearest beat and, lit, lets
-the player out of it; `/2` and `×2` resize it, going round or not, from 1 beat to 32. It is dead
+the player out of it; `/2` and `×2` resize it, going round or not, from 1 beat to 32; `◄` and `►`
+move it by one beat (Q102), and are dead until there is a loop to move. The whole of it is dead
 on a track with no tempo. The strip and the rhythm band show it as an amber tint.
 
 **It is not a seek at the end of each round.** That would be file reading on the audio thread
@@ -1093,6 +1094,9 @@ rate slider, the key lock and the nudges without knowing about them.
 - **Late audio joins in phase.** If the decode lands after the loop's end has gone by, the player
   enters the round where it would have been had it been on time. Measured on real files, it lands
   13 to 75 ms after the press.
+- **A moved loop is played into, or rejoined in time** (Q102). Ahead of the playhead, the track
+  plays on into it. Behind, the player goes back a whole number of rounds. Its audio reaches as far
+  as the decoder has got, so letting go of a loop moved far back skips nothing.
 - **The decode starts 200 ms early** (`ROUND_LEAD`), because an Opus decoder is 1 to 5% off for
   the first 100 ms after a seek and exact after 200.
 
@@ -3594,6 +3598,7 @@ decided.
 | Q99 | Why the beat marks sat off the beat | **Three faults in the scan, none in the drawing; the user reported it (2026-12-23).** *Where a beat falls* was the angle of the period's Fourier bin, an average of everything in the beat, so an off-beat hat or bass pulled it up to half a beat away: it is now the strongest place in the track folded onto one beat. *The tempo* was refined on that one bin alone, which holds only noise when the search had answered with two beats, as it does at 130 BPM: 0.1 to 0.5 BPM out, and marks drifting through the track. It now takes the first four harmonics together. *Dotted periods*, 3/4 or 3/2 of a beat, are moved onto the beat by which one the bar agrees with. Judged against the attacks under 150 Hz in six stretches of each of 197 real tracks, 97 of them never tuned on: 484 of 1182 stretches on the beat before, 866 after, and 146 tempi on a whole or half BPM where there were 59. Still wrong on some: an off-beat hat stronger than the kick puts the marks half a beat out, and a track with no steady tempo has no grid that fits. `FORMAT` is bumped, so every prepared file is decoded once more, and a hand correction now keeps only its octave, or those made on the old measurements would have kept their drift | §14d, §14f, §11 |
 | Q100 | Where a track's cue points live, and what puts one down | **Four pads per track, in `settings.json`; the user asked for cue points (2026-12-23).** An empty pad pressed takes the place, a set one goes there, a right-click clears it: no mode and no second row of buttons. Playing, the place is the nearest beat; paused, the exact playhead. Kept by path in milliseconds, and kept when the file is missing, unlike a corrected tempo: an unplugged drive must not lose them. Rejected: the cache, which **Clear cache** empties; jumps that wait for the beat, which need timing inside the audio thread, as in Q94; and keyboard shortcuts, which nobody asked for | §7d, §11 |
 | Q101 | How a loop goes round | **From memory, not by seeking back each round; the user asked for loops (2026-12-23).** Whole beats, 1 to 32, 4 to begin with. A seek per round would read the file on the audio thread, and a WebM without cues cannot seek back at all (Q86). So the piece is decoded once on its own thread, like a scratch's groove (Q98), while the track's decoder waits where it is. Checked against straight playback on real files: an MP3 and an M4A line up to the frame, a WebM is a constant 1 ms off, as after every seek in one. The size is the player's, survives a load and is not saved. Ended by a seek outside it, and never handed over early | §7d, §7b |
+| Q102 | What moving a loop does to what is playing | **As little as it can: the loop moves by one beat, and the player is never sent anywhere; the user asked for the two buttons (2026-12-24).** Moved ahead of the playhead, the track plays on into it; moved behind, the player rejoins it a whole number of rounds back, so on the same part of the beat, as when a loop's audio lands late (Q101). Rejected: a seek per press, a break in the sound even when the playhead is still inside. A loop can now sit any distance behind the decoder, so its audio is decoded as far as that, not only for the longest loop | §7d |
 
 Nothing is open. Q5 and Q6 were the two the plan deliberately left for a compiler to
 answer; both were settled by a throwaway spike, which is now deleted — what it proved
